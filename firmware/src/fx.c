@@ -636,7 +636,11 @@ static __attribute__((noinline)) void rev_side_mix(int32_t *l, int32_t *r, uint3
  * recordings) comes after, so its edges stay sharp (no flanger feedback or phaser ringing smears them) and a STUT
  * repeats the processed sound. State in the pool, per track (ins[], 580 B each); noinline, its own loops: the audio
  * ISR's inlined path gains one test per part (track_t ins_run) */
-enum { IT_OFF, IT_SOFT, IT_HARD, IT_FOLD, IT_FUZZ, IT_CRUSH, IT_PHASER, IT_FLANGER, IT_CHORUS, IT_N };
+enum { IT_OFF, IT_SOFT, IT_HARD, IT_FOLD, IT_FUZZ, IT_CRUSH, IT_PHASER, IT_FLANGER, IT_CHORUS,
+#if FELUCCA_P5
+       IT_PREAMP, IT_TAPE,
+#endif
+       IT_N };
 #define IL_LEN 256u                     /* FLANG / CHOR: the line, samples (a power of 2: masked) */
 static const uint8_t INS_HOLD[16] = {64, 48, 40, 32, 24, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 1};   /* CRUSH RATE */
 typedef struct {
@@ -648,8 +652,18 @@ typedef struct {
     int32_t hp, lp1, lp2, dc, hold;     /* low cut (Q8), the two low-passes, DC blocker (Q8), CRUSH's held sample */
     int32_t px[PH_ST], py[PH_ST], fb;   /* PHASR: each stage's last input and output, the fed back */
     int16_t line[IL_LEN];               /* FLANG / CHOR, at a quarter (headroom) */
+#if FELUCCA_P5
+    uint16_t tape_wp, tape_count, tape_tail;
+    uint8_t tape_phase;
+    int32_t tape_acc, tape_lp, tape_prev, tape_next;
+#endif
 } ins_t;
 static ins_t ins[NTRK] __attribute__((section(".pool")));
+#if FELUCCA_P5
+#define TAPE_LEN 3840u
+#define TAPE_TAIL_BLOCKS 4096u
+static int16_t tape_line[NTRK][TAPE_LEN] __attribute__((section(".pool")));
+#endif
 
 static inline int32_t ins_mixq(int32_t m) { return m >= 127 ? 32768 : m <= 0 ? 0 : m * 258; }   /* MIX -> Q15 */
 /* the one-pole low-pass (topology-preserving) coefficient of cutoff index c, Q16: G = g / (1 + g), g = tan(pi fc / FS) */
@@ -676,6 +690,10 @@ static inline int32_t ins_shape(uint32_t ty, int32_t v, uint32_t sh)
         return v > 0 ? (v > 20000 ? 20000 : v) : softclip(v) >> 1;
     case IT_CRUSH:                                      /* sh: 16 - BITS; to the nearest step */
         return sh ? ((v + (1 << (sh - 1u))) >> sh) << sh : v;
+#if FELUCCA_P5
+    case IT_PREAMP:
+        return softclip(v + 3500) - softclip(3500);
+#endif
     default:
         return v;
     }
@@ -720,6 +738,44 @@ static __attribute__((noinline)) void ins_drive(ins_t *s, const track_t *t, int3
         b[i] = pf_mix(x, y, s->w);
     }
 }
+
+#if FELUCCA_P5
+/* A quarter-rate per-track line: interpolated, low-passed and softly saturated feedback. */
+static __attribute__((noinline)) void ins_tape(ins_t *s, const track_t *t, int32_t *b, uint32_t n, int32_t tw)
+{
+    int16_t *line = tape_line[(uint32_t)(t - trk) % NTRK];
+    int32_t time = clamp(t->p[P_IA], 0, 127);
+    int32_t fb = clamp(t->p[P_IB], 0, 127) * 205;
+    int32_t wow = clamp(t->p[P_IC], 0, 127);
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t x = b[i], y;
+        s->w += clamp(tw - s->w, -SL_SLOPE, SL_SLOPE);
+        s->tape_acc += clamp(x, -262144, 262143);
+        if (++s->tape_phase == 4u) {
+            int32_t dq = ((330 + time * 27) << 8) + ((osc_sine(s->ph) * wow * 6) >> 15);
+            uint32_t d = (uint32_t)dq >> 8, frac = (uint32_t)dq & 255u;
+            uint32_t ri = s->tape_wp >= d ? s->tape_wp - d : s->tape_wp + TAPE_LEN - d;
+            int32_t r0 = 0, r1 = 0, v;
+            if (s->tape_count >= d)
+                r0 = line[ri];
+            if (s->tape_count > d)
+                r1 = line[ri ? ri - 1u : TAPE_LEN - 1u];
+            v = r0 + (((r1 - r0) * (int32_t)frac) >> 8);
+            s->tape_lp += (v - s->tape_lp) >> 2;
+            line[s->tape_wp] = (int16_t)clamp(softclip((s->tape_acc >> 4) + mulq15(s->tape_lp, fb)), -32767, 32767);
+            if (++s->tape_wp == TAPE_LEN) s->tape_wp = 0;
+            if (s->tape_count < TAPE_LEN) s->tape_count++;
+            s->tape_prev = s->tape_next;
+            s->tape_next = s->tape_lp * 4;
+            s->tape_acc = 0;
+            s->tape_phase = 0;
+            s->ph += 272697u;
+        }
+        y = s->tape_prev + (((s->tape_next - s->tape_prev) * s->tape_phase) >> 2);
+        b[i] = pf_mix(x, y, s->w);
+    }
+}
+#endif
 
 /* PHASR, FLANG, CHOR: the sweep at RATE (one LFO per track), DEPTH, FDBK */
 static __attribute__((noinline)) void ins_swept(ins_t *s, const track_t *t, int32_t *b, uint32_t n, int32_t tw)
@@ -796,7 +852,17 @@ static __attribute__((noinline)) void track_insert(track_t *t, int32_t *b, uint3
         }
         memset(s, 0, sizeof *s);                        /* starting: no stale line or filter */
         s->type = (uint8_t)ty;
+#if FELUCCA_P5
+        if (ty == IT_TAPE) s->tape_tail = TAPE_TAIL_BLOCKS;
+#endif
     }
+#if FELUCCA_P5
+    if (s->type == IT_TAPE)
+        ins_tape(s, t, b, n, tw);
+    else if (s->type == IT_PREAMP)
+        ins_drive(s, t, b, n, tw);
+    else
+#endif
     if (s->type >= IT_PHASER)
         ins_swept(s, t, b, n, tw);
     else
@@ -873,6 +939,10 @@ static const uint16_t ENG_VCOST[NENGINES] = {163, FELUCCA_FM4 ? 181 : 0, 162, 67
 #if FELUCCA_ADPCM
                                              168,      /* ADPCM (ORGAN, 1693 instructions / sample at 8 notes) */
 #endif
+#if FELUCCA_P5
+                                             163,
+                                             240,      /* WAVETABL: preliminary split estimate */
+#endif
 };
 #endif
 
@@ -894,11 +964,25 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
 #else
     if (track_render(t, b, n))
 #endif
-        t->tail = t->p[P_ITYPE] ? 64 : 16;              /* blocks of DIST / INSERT state to run out after the last
-                                                         * voice (the INSERT's: 46 ms, a flanger's feedback) */
+    {
+        t->tail = t->p[P_ITYPE] ? 64 : 16;
+#if FELUCCA_P5
+        if (t->p[P_ITYPE] == IT_TAPE)
+            ins[(uint32_t)(t - trk) % NTRK].tape_tail = TAPE_TAIL_BLOCKS;
+#endif
+    }
+#if FELUCCA_P5
+    else if (t->p[P_ITYPE] == IT_TAPE && t->p[P_IMIX] && ins[(uint32_t)(t - trk) % NTRK].tape_tail) {
+        ins[(uint32_t)(t - trk) % NTRK].tape_tail--;
+    }
+#endif
     else if ((!t->tail || !(t->p[P_DIST] | t->p[P_ITYPE]) || !--t->tail) && !slicer_busy(t)) {
         slicer_track(t, 0, n);                          /* (the SLICER's step clock runs on) */
-        if (t->ins_run && !t->p[P_ITYPE])
+        if (t->ins_run && (!t->p[P_ITYPE]
+#if FELUCCA_P5
+                           || (t->p[P_ITYPE] == IT_TAPE && !ins[(uint32_t)(t - trk) % NTRK].tape_tail)
+#endif
+                          ))
             ins_rest(t);                                /* TYPE OFF while silent: no fade-out left for the next note */
         if (MOD(t).on)
             mod_end(t);

@@ -4,7 +4,8 @@
 /* Stable engine/preset references; fixed capacity independent of optional engines. Engines 0..13 have a row of
  * favourites each (a bit per factory preset); rows 14 and 15 hold the MIDI LEARN map (midi_learn.c) and settings
  * (settings_persist.c), so an engine from 14 on keeps its favourites in a settings byte of its own: ADPCM (1.8, 8
- * presets) in factory[15][13], a byte no firmware before it used (kept there as saved) */
+ * presets) in factory[15][13]. P5 uses factory[15][10] bits 1..7 and the reserved unused ANALOG preset bits
+ * 240..255 in factory[0][30..31]; ANIM IDLE keeps bit 0 of factory[15][10]. */
 #define FAV_ENGINES 14u
 typedef struct {
     uint8_t factory[16][32]; /* engine 0..15, preset 0..255 */
@@ -13,7 +14,11 @@ typedef struct {
 static favorites_t favorites __attribute__((section(".pool")));
 static uint8_t *fav_bit(uint32_t engine, uint32_t preset, uint8_t *mask)   /* the byte and bit of a factory preset */
 {
-    if (engine < NENGINES && engine < FAV_ENGINES && preset < 256u) {
+    if (engine < NENGINES && engine < FAV_ENGINES && preset < 256u
+#if FELUCCA_P5
+        && (engine != 0u || preset < 232u)
+#endif
+    ) {
         *mask = (uint8_t)(1u << (preset % 8u));
         return &favorites.factory[engine][preset / 8u];
     }
@@ -21,6 +26,24 @@ static uint8_t *fav_bit(uint32_t engine, uint32_t preset, uint8_t *mask)   /* th
     if (engine == ENGI_ADPCM && preset < 8u) {
         *mask = (uint8_t)(1u << preset);
         return &favorites.factory[15][13];
+    }
+#endif
+#if FELUCCA_P5
+    if (engine == ENGI_WAVE && preset < 8u) {
+        *mask = (uint8_t)(1u << preset);
+        return &favorites.factory[0][29];
+    }
+    if (engine == ENGI_P5 && preset < 7u) {
+        *mask = (uint8_t)(1u << (preset + 1u));
+        return &favorites.factory[15][10];
+    }
+    if (engine == ENGI_P5 && preset < 15u) {
+        *mask = (uint8_t)(1u << (preset - 7u));
+        return &favorites.factory[0][31];
+    }
+    if (engine == ENGI_P5 && preset < 23u) {
+        *mask = (uint8_t)(1u << (preset - 15u));
+        return &favorites.factory[0][30];
     }
 #endif
     return 0;

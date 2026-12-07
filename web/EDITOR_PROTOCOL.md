@@ -7,6 +7,12 @@ flash writes and live pushes (16-26, 32) have host coverage; that does not estab
 their hardware behavior. The step chance byte, motion (64) and the full backup (65-67) have host
 coverage only (`tests/editor_test.c`, `tests/backup_test.c`, `web/test_backup.mjs`).
 
+**Experimental P5 build:** INFO reports 118 track parameters and `P_E0` 110. IDs 106..109 are the
+independent filter ADSR; attack -1 links it to the amplitude envelope. The appended WAVETABL engine
+has index 16. Experimental projects use an extended FUN10 layout that older firmware cannot read;
+older projects and user presets still load with the filter envelope linked. The device's preset
+browser hides redundant DRUM factory presets, but their indices and protocol access remain unchanged.
+
 **v3 (four tracks):** the device has four tracks, each a synth part (since 1.0; before it, track 4
 was a GM drum track: see "Track 4 since 1.0" below). One
 of them is *selected* (ALGORITHM on the device, or `TRACK`). Every v1 / v2 command acts on the
@@ -747,6 +753,11 @@ older, user presets of 104 and fewer: the INSERT OFF, their engine values and mo
 before 1.5 shows a FUN10 of 111 parameters as EMPTY and refuses it in a backup `PUT` (its P_COUNT is larger than its
 own); a user preset record of 111 already in its flash it maps by count (the INSERT dropped, the engine values
 found). `UP_PUT` takes the device's own P_COUNT values, as always.
+
+The experimental `FELUCCA_P5` build appends INSRT values 9 PREAMP (DRIVE, TONE, LEVEL) and
+10 TAPE (TIME, FDBK, WOW). They remain OFF by default and use the same MIX parameter.
+Query `DESC` for the available INSRT enum values: ordinary builds do not offer these effects.
+Older firmware does not reproduce projects or user presets using these new types.
 
 ## 1.2: song sections
 

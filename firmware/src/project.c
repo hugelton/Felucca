@@ -592,6 +592,32 @@ static uint32_t proj_route_fallback(const uint8_t *mch)
             return 0;
     return mch[0] % 4u || mch[0] >= 16u ? 0u : mch[0] ? mch[0] / 4u + 1u : 0u;
 }
+#if FELUCCA_P5
+_Static_assert(NTRK * FM6_PACKED >= 24u + NTRK * 4u * 8u, "extended project metadata capacity");
+static void proj_extra_pack(uint8_t *b, const project_t *q)
+{
+    uint32_t t, i, bit;
+    for (t = 0; t < NTRK; t++)
+        for (i = 0; i < 4u; i++) {
+            uint32_t v = (uint32_t)(q->t[t].p[P_FATK + i] + 64);
+            for (bit = 0; bit < 8u; bit++)
+                b[PROJ_FM6_OFF + 24u + (t * 4u + i) * 8u + bit] |= (uint8_t)(((v >> bit) & 1u) << 7);
+        }
+}
+static int proj_extra_unpack(project_t *q, const uint8_t *b)
+{
+    uint32_t t, i, bit;
+    for (t = 0; t < NTRK; t++)
+        for (i = 0; i < 4u; i++) {
+            uint32_t v = 0;
+            for (bit = 0; bit < 8u; bit++)
+                v |= (uint32_t)(b[PROJ_FM6_OFF + 24u + (t * 4u + i) * 8u + bit] >> 7) << bit;
+            if (v > 191u) return 0;
+            q->t[t].p[P_FATK + i] = (int16_t)v - 64;
+        }
+    return 1;
+}
+#endif
 static void proj_midi_pack(uint8_t *b, const project_t *q)
 {
     uint32_t k, v = 0;
@@ -602,11 +628,26 @@ static void proj_midi_pack(uint8_t *b, const project_t *q)
         memcpy(b + 8 + 2u * G_ROUTE, &r, 2);
         v |= 1u << 23;
     }
+#if FELUCCA_P5
+    /* The 24 unused high bits of the seven-bit FM6 patch bytes hold the MIDI routing in extended projects. */
+    b[67] = 1u;
+    for (k = 0; k < 24u; k++)
+        b[PROJ_FM6_OFF + k] |= (uint8_t)(((v >> k) & 1u) << 7);
+#else
     b[PROJ_MIDI_OFF] = (uint8_t)v; b[PROJ_MIDI_OFF + 1u] = (uint8_t)(v >> 8); b[PROJ_MIDI_OFF + 2u] = (uint8_t)(v >> 16);
+#endif
 }
 static void proj_midi_unpack(project_t *q, const uint8_t *b)
 {
-    uint32_t k, v = b[PROJ_MIDI_OFF] | (uint32_t)b[PROJ_MIDI_OFF + 1u] << 8 | (uint32_t)b[PROJ_MIDI_OFF + 2u] << 16, f;
+    uint32_t k, v, f;
+#if FELUCCA_P5
+    if (b[67] == 1u) {
+        v = 0;
+        for (k = 0; k < 24u; k++)
+            v |= (uint32_t)(b[PROJ_FM6_OFF + k] >> 7) << k;
+    } else
+#endif
+        v = b[PROJ_MIDI_OFF] | (uint32_t)b[PROJ_MIDI_OFF + 1u] << 8 | (uint32_t)b[PROJ_MIDI_OFF + 2u] << 16;
     for (k = 0; k < NTRK; k++) {
         f = (v >> (5u * k)) & 31u;
         q->mch[k] = (uint8_t)(f < MCH_N ? f : 0u);
@@ -615,8 +656,9 @@ static void proj_midi_unpack(project_t *q, const uint8_t *b)
         q->g[G_ROUTE] = ROUTE_TRACK;
 }
 
-/* A stable serialized schema: first header retains FUN6's fields; at byte66
- * np, format flags, then four byte-param tracks and nine-byte steps; FUN8: the patches at PROJ_FM6_OFF. */
+/* Byte 67 = 1 in experimental builds: the four filter-envelope parameters per track and MIDI routing use
+ * the high bits of the seven-bit FM6 patch bytes. The track stream otherwise retains the old parameter count.
+ * Byte 66 still names the full count, so earlier firmware refuses the new layout rather than misreading it. */
 static int proj_pack(project_store_t *out, const project_t *q)
 {
     uint8_t *b = out->raw; uint32_t pos = 68u, t, i; uint32_t magic = PROJ_MAGIC, size = PROJ_STORE_SIZE, sum;
@@ -629,6 +671,9 @@ static int proj_pack(project_store_t *out, const project_t *q)
     for (t = 0; t < NTRK; t++) {
         for (i = 0; i < P_COUNT; i++) {
             if (q->t[t].p[i] < -64 || q->t[t].p[i] > 127) return 0;
+#if FELUCCA_P5
+            if (i >= P_FATK && i <= P_FREL) continue;
+#endif
             b[pos++] = (uint8_t)(q->t[t].p[i] + 64);
         }
         b[pos++] = q->t[t].engine; b[pos++] = q->t[t].preset;
@@ -647,11 +692,18 @@ static int proj_pack(project_store_t *out, const project_t *q)
             b[pos++] = (uint8_t)(s->probability | (r >> 1) << 7);
         }
     }
+#if FELUCCA_P5
     if (pos + sizeof q->chain + sizeof q->motion > PROJ_MIDI_OFF) return 0;
+#else
+    if (pos + sizeof q->chain + sizeof q->motion > PROJ_MIDI_OFF) return 0;
+#endif
     memcpy(b + pos, &q->chain, sizeof q->chain); pos += sizeof q->chain;
     memcpy(b + pos, &q->motion, sizeof q->motion);
-    proj_midi_pack(b, q);
     memcpy(b + PROJ_FM6_OFF, q->fm6, sizeof q->fm6);
+    proj_midi_pack(b, q);
+#if FELUCCA_P5
+    proj_extra_pack(b, q);
+#endif
     {   /* the name (0-padded; stops at the first 0) */
         char n[PROJ_NAME_LEN + 1u];
         memcpy(b + PROJ_NAME_OFF, n, proj_name_get(n, (const uint8_t *)q->name));
@@ -701,12 +753,23 @@ static int proj_motion_v9(motion_store_t *m, const uint8_t *b)
 static int proj_unpack(project_t *q, const uint8_t *b, uint32_t st)
 {
     uint32_t pos = 68u, t, i, magic, size, sum, np = b[66], v7 = st == PROJ_STORE_V7, v10 = st == PROJ_STORE_SIZE;
+    uint32_t wire_np = np;
+#if FELUCCA_P5
+    if (v10 && b[67] == 1u) {
+        if (np != P_COUNT) return 0;
+        wire_np -= 4u;
+    }
+#endif
     uint32_t name_off = st - 4u - PROJ_NAME_LEN, end = v7 ? name_off : name_off - NTRK * FM6_PACKED;
     uint32_t mot = v10 ? sizeof q->motion : PROJ_MOTION_V9, chn = v10 ? sizeof q->chain : sizeof(chain_v9_t);
     memcpy(&magic, b, 4); memcpy(&size, b + 4, 4); memcpy(&sum, b + st - 4u, 4);
     if (magic != (v7 ? PROJ_MAGIC_V7 : st == PROJ_STORE_V8 ? PROJ_MAGIC_V8 : st == PROJ_STORE_V9 ? PROJ_MAGIC_V9 : PROJ_MAGIC) ||
         size != st || sum != proj_hash(b, st - 4u) ||
-        np < 8u || np > P_COUNT || 68u + NTRK * (np + 2u + NSTEP * 9u) + chn + mot > end)
+        np < 8u || np > P_COUNT || 68u + NTRK * (wire_np + 2u + NSTEP * 9u) + chn + mot > end
+#if FELUCCA_P5
+        || (v10 && (b[67] > 1u || (b[67] == 0u && 68u + NTRK * (wire_np + 2u + NSTEP * 9u) + chn + mot > PROJ_MIDI_OFF)))
+#endif
+       )
         return 0;
     memset(q, 0, sizeof *q); q->magic = PROJ_MAGIC; q->size = sizeof *q;
     memcpy(q->g, b + 8, sizeof q->g); q->sel = b[62]; q->parts = b[63]; q->phys = b[64];
@@ -714,11 +777,11 @@ static int proj_unpack(project_t *q, const uint8_t *b, uint32_t st)
         proj_rtype_room(q->g);
     for (t = 0; t < NTRK; t++) {
         int16_t values[P_COUNT], def[P_COUNT];
-        for (i = 0; i < np; i++) { if (b[pos] > 191u) return 0; values[i] = (int16_t)b[pos++] - 64; }
+        for (i = 0; i < wire_np; i++) { if (b[pos] > 191u) return 0; values[i] = (int16_t)b[pos++] - 64; }
         q->t[t].engine = b[pos++]; q->t[t].preset = b[pos++];
         if (q->t[t].engine >= NENGINES) return 0;
         for (i = 0; i < P_COUNT; i++) def[i] = param_desc_of(q->t[t].engine, i)->def;
-        params_by_count(q->t[t].p, values, np, def);
+        params_by_count(q->t[t].p, values, wire_np, def);
         for (i = 0; i < NSTEP; i++) {
             step_t *s = &q->t[t].step[i]; uint32_t meta, nd = 0;
             for (uint32_t j = 0; j < 4u; j++) {         /* (FUN10: bit 7 of note j is bit j of the nudge) */
@@ -752,6 +815,9 @@ static int proj_unpack(project_t *q, const uint8_t *b, uint32_t st)
     if (!proj_motion_ids(&q->motion, np) || !chain_valid(&q->chain) || !motion_valid(&q->motion)) return 0;
     if (v10)
         proj_midi_unpack(q, b);                         /* (1.5.5: 0 in every FUN10 before, FUN9..FUN7 have none) */
+#if FELUCCA_P5
+    if (v10 && b[67] == 1u && !proj_extra_unpack(q, b)) return 0;
+#endif
     for (t = 0; t < NTRK; t++) {
         if (v7)
             memcpy(q->fm6[t], FM6_INIT, FM6_PACKED);

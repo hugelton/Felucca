@@ -294,6 +294,9 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
     int sounding = v->active && v->stage != 0;
     uint32_t ph0 = v->ph[0], ph1 = v->ph[1], ph2 = v->ph[2];
     int32_t s0 = v->s[0], s1 = v->s[1], s4 = v->s[4], s5 = v->s[5], s6 = v->s[6], s7 = v->s[7];
+#if FELUCCA_P5
+    int32_t filter_env = v->s[2];
+#endif
     uint32_t keep = e->keep;
     v->note = (uint8_t)note;
     v->vel = (uint8_t)vel;
@@ -314,6 +317,10 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
     }                                                   /* sounding: the attack starts from the current level */
     e->note_on(t, v);
     if (sounding && !e->sampled) {                     /* retrigger / steal: keep phases and filter */
+#if FELUCCA_P5
+        if (t->engine == ENGI_P5 || t->engine == ENGI_WAVE)
+            v->s[2] = filter_env;
+#endif
         v->ph[0] = ph0;                                 /* states (resetting them clicks) */
         v->ph[1] = ph1;
         v->ph[2] = ph2;
@@ -615,6 +622,33 @@ static int32_t env_tick(track_t *t, voice_t *v)
     return v->env >> 9;
 }
 
+#if FELUCCA_P5
+static int32_t filter_env_tick(const track_t *t, voice_t *v)
+{
+    const int16_t *p = t->p;
+    int32_t env = v->s[2];
+    if (!v->gate || v->stage == 3 || v->stage == 0)
+        v->s[3] = 3;
+    switch (v->s[3]) {
+    case 1:
+        env += (int32_t)ENV_LIN[p[P_FATK] & 127];
+        if (env >= (1 << 24)) {
+            env = 1 << 24;
+            v->s[3] = 2;
+        }
+        break;
+    case 2:
+        env += mulq16(((int32_t)p[P_FSUS] << 17) - env, ENV_EXP[p[P_FDEC] & 127]);
+        break;
+    case 3:
+        env -= mulq16(env, ENV_EXP[p[P_FREL] & 127]);
+        break;
+    }
+    v->s[2] = env;
+    return env >> 9;
+}
+#endif
+
 /* SPREAD (#148, fx.c mix_spread): while T_SPREAD(t) (mix_part sets it for the part it renders), track_render renders
  * the voices of side 0 into the part's spread_buf and the others into out, then adds spread_buf to out: out is every
  * voice, as always (the engines add into either the same way), spread_buf the left ones. A cost per block, none per
@@ -748,6 +782,10 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
         if (v->fine + tune_fine + bend_fine)             /* residual below 1/16 semitone */
             m.inc += (uint32_t)((int32_t)(m.inc >> 12) * (v->fine + tune_fine + bend_fine));
         m.cutoff = ((lfo * p[P_LD_FLT]) >> 7) + ((m.envq15 * p[P_ED_FLT]) >> 7);
+#if FELUCCA_P5
+        if ((t->engine == ENGI_P5 || t->engine == ENGI_WAVE) && p[P_FATK] >= 0)
+            m.cutoff += ((filter_env_tick(t, v) - m.envq15) * p[P_ED_FLT]) >> 7;
+#endif
         if (v->vel > 110)                               /* accent opens the filter with the env */
             m.cutoff += (m.envq15 * 24) >> 7;
         m.shape = (64 << 8) + ((lfo * p[P_LD_SHP]) >> 7) + ((m.envq15 * p[P_ED_SHP]) >> 7);

@@ -252,7 +252,7 @@ enum { CF_NONE, CF_CLEAR_SEQ, CF_CLEAR_TRK, CF_OVR_PROJ, CF_OVR_USER, CF_LOAD_PA
  * (ui.force), then DISPON (lcd_power(2)) */
 #define ui_scr (favorites.factory[15][27])
 /* MENU > ANIM IDLE (1.2, Discussion #135; menu_items.c, ui_input.c idle_leds): bit 0, the LEDs' idle animation, in a
- * byte no engine uses, kept with the settings; 0 in every older setting = off. The other bits: 0 (room for a delay) */
+ * kept with the settings; 0 in every older setting = off. With FELUCCA_P5, bits 1..7 hold its preset favourites. */
 #define ui_idle (favorites.factory[15][10])
 #define SCR_DEF 0u                                     /* NEVER (1.1.5.1; 1.1.5: 30 MIN) */
 static const uint8_t SCR_CODE[5] = {0, 2, 1, 4, 7};    /* the stored byte of NEVER 5 15 30 60 MIN (1.1.5: 3 2 1 0 7) */
@@ -429,6 +429,10 @@ static uint32_t layer_btn(void);
  * track's (its patch's operators, ui_fm6op.c) */
 static int page_visible(uint32_t i)
 {
+#if FELUCCA_P5
+    if (PAGES[i].id[0] == P_FATK)
+        return TSEL->eng_req == ENGI_P5 || TSEL->eng_req == ENGI_WAVE;
+#endif
     if (PAGES[i].scope == SC_TRACK && PAGES[i].id[0] >= P_LN0 && PAGES[i].id[0] <= P_LN7)
         return TSEL->eng_req % NENGINES == ENGI_DRUM;
     if (PAGES[i].id[0] == P_FTYPE)                    /* FILTER (1.5, #104): ANALOG's */
@@ -1284,18 +1288,31 @@ static uint32_t preset_orig(const engine_t *e, uint32_t k)
     return e->presets == SMP_PRESET_TABLE && k < SMP_NSETS ? SMP_SET_ORIG[k] : k;
 }
 
+static int preset_browsable(const engine_t *e, uint32_t k)
+{
+#if FELUCCA_P5
+    if (e == &ENG_DRUM && k != 0u && k != 6u && k != 7u && k != 9u && k != 10u)
+        return 0;
+#endif
+    return preset_orig(e, k) == k;
+}
+
 /* the presets of engine e that browsing shows before preset k (k = npresets: all of them) */
 static uint32_t preset_rank(const engine_t *e, uint32_t k)
 {
     uint32_t i, n = 0;
+#if FELUCCA_P5
+    if (e != &ENG_DRUM && e->presets != SMP_PRESET_TABLE)
+#else
     if (e->presets != SMP_PRESET_TABLE)
+#endif
         return k;
     for (i = 0; i < k; i++)
-        n += preset_orig(e, i) == i;
+        n += preset_browsable(e, i);
     return n;
 }
 
-#define preset_shown(e) (ENGINES[e]->npresets - (ENGINES[e]->presets == SMP_PRESET_TABLE ? SMP_NALIAS : 0u))
+#define preset_shown(e) preset_rank(ENGINES[e], ENGINES[e]->npresets)
 
 #if !FELUCCA_FM4
 /* DIGITAL (engine 1, retired): t's sound = p, values as DIGITAL has them, converted to FM6 with a patch of its own
@@ -1377,6 +1394,12 @@ static void apply_preset_to(track_t *t, uint32_t pi)
     t->p[P_REL] = e->presets[pi].env[3];
     t->p[P_ED_FLT] = e->presets[pi].fenv;
     t->p[P_VOICE] = e->presets[pi].mono ? V_LEGATO : V_POLY;   /* mono presets keep the legato feel */
+#if FELUCCA_P5
+    if (t->eng_req == ENGI_P5)
+        p5_preset_mod(t, pi);
+    else if (t->eng_req == ENGI_WAVE)
+        wave_preset_mod(t, pi);
+#endif
     {   /* the sends */
         static const uint8_t FX_DEF[4] = {0, 24, 28, 36};
         const preset_t *pr = &e->presets[pi];
@@ -1523,14 +1546,16 @@ static uint32_t preset_all_pos(uint32_t *total)          /* list index of the se
     uint32_t n = 0, cur = 0, e, r;
     for (r = 0; r < NENG_SHOWN; r++) {                  /* (engines.c ENGINE_ORDER) */
         const engine_t *en = ENGINES[e = eng_vis(r)];
-        if (e == TSEL->eng_req)
-            cur = n + preset_rank(en, preset_orig(en, TSEL->preset % (en->npresets ? en->npresets : 1u)));
+        if (e == TSEL->eng_req) {
+            uint32_t k = preset_orig(en, TSEL->preset % (en->npresets ? en->npresets : 1u));
+            cur = preset_browsable(en, k) ? n + preset_rank(en, k) : 0xFFFFFFFFu;
+        }
         n += preset_shown(e);
     }
     if (user_of(TSEL) < UP_SLOTS)
         cur = n + up_rank(user_of(TSEL));
     *total = n + up_count();
-    return cur;
+    return cur == 0xFFFFFFFFu ? *total : cur;
 }
 
 /* list index n (< total) -> engine, *k its preset; NENGINES = user preset, *k its slot */
@@ -1544,7 +1569,7 @@ static uint32_t preset_all_at(uint32_t n, uint32_t *k)
         return NENGINES;
     }
     e = eng_vis(r);
-    for (i = 0; preset_orig(ENGINES[e], i) != i || n--; i++)    /* the n-th shown preset */
+    for (i = 0; !preset_browsable(ENGINES[e], i) || n--; i++)    /* the n-th shown preset */
         ;
     *k = i;
     return e;
@@ -1680,8 +1705,8 @@ static uint32_t eng_list_pos(uint32_t *total)
 {
     const engine_t *en = ENGINES[TSEL->eng_req % NENGINES];
     uint32_t e = TSEL->eng_req % NENGINES, np = preset_shown(e), u = user_of(TSEL), k, n = 0;
-    uint32_t cur = np ? preset_rank(en, preset_orig(en, TSEL->preset % en->npresets)) : 0u;   /* (#124: the aliases
-                                        * skipped, as on PRESETS: SAMPLE 1 loads as 0, so counting it stuck KNOB 2) */
+    uint32_t sound = np ? preset_orig(en, TSEL->preset % en->npresets) : 0u;
+    uint32_t cur = np && preset_browsable(en, sound) ? preset_rank(en, sound) : 0xFFFFFFFFu;
     for (k = 0; k < UP_SLOTS; k++)
         if (up_used(k) && up_engine(k) == e) {
             if (k == u)
@@ -1689,17 +1714,18 @@ static uint32_t eng_list_pos(uint32_t *total)
             n++;
         }
     *total = np + n;
-    return cur;
+    return cur == 0xFFFFFFFFu ? *total : cur;
 }
 
 static void eng_list_step(int32_t direction)         /* the next / previous sound of the engine (wraps) */
 {
     uint32_t total, cur = eng_list_pos(&total), e = TSEL->eng_req % NENGINES, np = preset_shown(e), k, n;
-    if (total < 2u)
+    if (!total || (total == 1u && cur < total))
         return;
-    n = (cur + (direction > 0 ? 1u : total - 1u)) % total;
+    n = cur >= total ? (direction > 0 ? 0u : total - 1u) :
+                       (cur + (direction > 0 ? 1u : total - 1u)) % total;
     if (n < np) {
-        for (k = 0; preset_orig(ENGINES[e], k) != k || n--; k++)   /* the n-th shown preset */
+        for (k = 0; !preset_browsable(ENGINES[e], k) || n--; k++)   /* the n-th shown preset */
             ;
         apply_preset(k);
     } else {

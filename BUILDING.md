@@ -51,6 +51,71 @@ it adds to a release leave `firmware/engines/` and `firmware/bsp/` empty; each r
 
 On Linux x86-64 the toolchain runs natively and Docker is not needed.
 
+## Experimental P5-style build
+
+This optional build adds a basic five-voice subtractive engine inspired by the Prophet-5; it is not a
+circuit-accurate emulation. Its oscillators have independent saw, square and triangle waves, detune,
+mix and pulse width, with a resonant low-pass filter and key tracking. The existing ENV controls the
+amplitude and can also modulate the filter; there is no separate filter envelope.
+
+Its presets include P5 INIT, MODEL D BS, MICRO LEAD, MINI PAD, FREAK PLK, M1 KEYS
+P08 BRASS, VCS SPACE, SH101 BASS, OB TWO PAD and MONOP LEAD. These are original patches
+inspired by those instrument families, not replicas:
+in particular, M1 KEYS uses subtractive oscillators rather than M1 samples, and FREAK PLK
+does not reproduce the MicroFreak's digital oscillators.
+
+WOBBLE BS, REESE BASS and DUB GROWL are subtractive dubstep-oriented sounds, not Serum
+emulations: there is no wavetable oscillator. WOBBLE BS uses a tempo-synced LFO on the
+filter; change LFO 2 > SYNC and LFO DEST > FLT to adjust its movement. DUSTY PAD,
+DARK KEYS and TRIP PLUCK are darker patches for trip hop.
+
+The engine browser offers P5 STYLE, WAVETABL, DRUM and SLICE. WAVETABL is an experimental
+two-oscillator wavetable synth with four original interpolated single-cycle frames, not a Serum clone.
+EDIT > WAVES sets each oscillator's position, detune and mix; EDIT > FILTER sets cutoff, resonance,
+key tracking and modulation depth. LFO DEST > SHP modulates both positions, while LFO DEST > FLT
+modulates the filter; LFO 2 > SYNC controls the wobble rate. The tables are not band-limited and may
+alias at high notes. Actual processor cost on the FM-1 has not been measured.
+
+For P5 STYLE and WAVETABL, ENV > FLT ENV provides an independent filter ADSR. ATK `LINK` keeps
+the original amplitude-envelope modulation; move ATK to a time value to enable the independent
+envelope. Set ENV DEST > FLT to a nonzero amount to hear it. The filter envelope times are in
+milliseconds even when amplitude ENV SYNC is enabled. Its release cannot outlast a silent amplitude
+envelope.
+
+Experimental projects save the new parameters in an extended layout. Older projects load with the
+filter envelope linked; older firmware cannot read newly saved extended projects. Back up projects
+before upgrading or saving. User presets retain the same backward-loading behavior.
+
+The old engines remain in the firmware to load
+existing projects and user presets. DRUM adds the original synthesized 80 PUNCH, 10 SNAP, JUNGLE KIT,
+DUST KIT, LOFI BREAK, DUB HEAVY and TR8S STYLE presets. These are synthesized kits, not sampled breaks
+or Roland TR-8S emulation. Local preset browsing shows DRUM KIT, JUNGLE KIT, DUST KIT, DUB HEAVY and
+TR8S STYLE; the other factory presets retain their indices and remain available to old projects and
+user presets. The eight-voice budget is still shared across all parts.
+
+The per-track FX > INSERT page also offers PREAMP (DRIVE, TONE, LEVEL) and TAPE (TIME, FDBK, WOW).
+PREAMP is an asymmetric saturation, not a model of a specific preamp. TAPE is a lo-fi mono echo with
+filtered, saturated feedback and slow modulation, inspired by tape delays rather than a model of the
+Echoplex EP-4. TIME spans approximately 30-341 ms; INSERT 2 sets dry/wet MIX. Its tail runs for up to
+three seconds after the last voice. The delay uses a reduced sample rate and reserves 30 KiB of pool RAM;
+its performance with several tracks has not been validated on the FM-1.
+
+```
+FELUCCA_P5=1 FELUCCA_ADPCM=1 ./build.sh
+```
+
+ADPCM and SLICE must be enabled in this build to keep the existing engine numbers unchanged. Builds
+without `FELUCCA_P5=1` retain the original engine selection and defaults. Projects and presets using the
+new engine cannot be expected to load in older firmware. Back up your data and test on the browser
+before considering a device install; this experimental build has not been validated on an FM-1.
+
+To build the matching browser simulator after the firmware build, activate Emscripten and run:
+
+```
+EMU_CFLAGS="-DFELUCCA_P5=1 -DFELUCCA_ADPCM=1" sh web/emu/build.sh
+python3 -m http.server -d build/emu 8790
+```
+
 ## Build
 
 ```
