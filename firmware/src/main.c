@@ -10,6 +10,7 @@ extern uint32_t _pool_start[], _pool_end[], _rt_start[], _rt_end[], _rt_load[];
 
 #include "timer5.c"                         /* input/USB tick; host-tested with nested audio */
 extern void isr_timer5(void);
+void fm1_spi1_irq(void) { }                 /* bsp SPI1 (SD); unused here — linker needs a body (weak alone fails) */
 
 static void timer5_start(void)                 /* OSC /4 = 6 MHz, PRD 600 -> 10 kHz */
 {

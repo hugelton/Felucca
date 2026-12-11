@@ -78,19 +78,21 @@ static int lfo(void)
     t->lfo_ph = 0;
     ok = fabs(lfo_cycles(t, (uint32_t)(22050u * 100u / CTL)) - 100.0 * (22050u * 100u / CTL * CTL) / 2205000.0) < 1e-4;
     bad += check("  1/4 at 120 BPM: 100 beats are 100 cycles (no drift)", ok);
-    {   /* the external clock: USB, 24 pulses a quarter at 100 BPM (25 ms apart): the measured tempo sets the cycle */
-        uint32_t ms = 1000u;
+    {   /* the external clock: USB, 24 pulses a quarter; tempo is EMA-smoothed (#345) */
+        uint32_t ms = 1000u, w;
         song.g[G_CLOCK] = 1;
         midi_beat_samples = 0;
         memset(&midi_clock, 0, sizeof midi_clock);
-        for (i = 0; i < 13u; i++, ms += 25u)
+        for (i = 0; i < 25u; i++, ms += 25u)         /* one quarter at 100 BPM: first publish */
             midi_clock_pulse(ms);
         t->lfo_ph = 0;
         ok = midi_beat_samples == 26460u && fabs(lfo_cycles(t, 26460u * 4u / CTL) - (double)(26460u * 4u / CTL) * CTL / 26460.0) < 1e-4;
-        for (i = 0; i < 13u; i++, ms += 30u)        /* slower: 83 BPM */
-            midi_clock_pulse(ms);
+        for (w = 0; w < 40u; w++)                    /* 83 BPM: settle the EMA 7:1 toward 31752 */
+            for (i = 0; i < 24u; i++, ms += 30u)
+                midi_clock_pulse(ms);
         t->lfo_ph = 0;
-        ok &= midi_beat_samples == 31752u && fabs(lfo_cycles(t, 31752u * 2u / CTL) - (double)(31752u * 2u / CTL) * CTL / 31752.0) < 1e-4;
+        ok &= midi_beat_samples > 31752u - 220u && midi_beat_samples < 31752u + 220u &&
+              fabs(lfo_cycles(t, midi_beat_samples * 2u / CTL) - (double)(midi_beat_samples * 2u / CTL) * CTL / (double)midi_beat_samples) < 1e-4;
         bad += check("SYNC on the external clock: 1/4 = the measured beat (100, then 83 BPM)", ok);
         song.g[G_CLOCK] = 0;
         midi_beat_samples = 0;
@@ -311,16 +313,20 @@ static int nudge(void)
     memset(&midi_clock, 0, sizeof midi_clock);
     midi_beat_samples = 0;
     seq_start();
-    for (i = 0; i < 13u; i++)
-        midi_clock_pulse(1000u + 25u * i);           /* 100 BPM */
+    for (i = 0; i < 25u; i++)
+        midi_clock_pulse(1000u + 25u * i);           /* 100 BPM: one quarter window */
     P16 = div_samples(2);
     t->seq_idx = 0;
     t->seq_pos = P16 - 10u;
     seq_tick(t, CTL);                                /* step 2 starts: its play latched at 6/16 */
     ok = t->seq_idx == 1u && t->nd_late == 6u * P16 / 16u + 1u;
-    for (i = 0; i < 13u; i++)
-        midi_clock_pulse(2000u + 50u * i);           /* 50 BPM: the step twice as long */
-    ok &= t->nd_late > 2u * (6u * P16 / 16u) - 8u && t->nd_late < 2u * (6u * P16 / 16u) + 8u;
+    {   /* 50 BPM: EMA settles; each publish rescales the latch toward 2x */
+        uint32_t w, ms = 2000u;
+        for (w = 0; w < 40u; w++)
+            for (i = 0; i < 24u; i++, ms += 50u)
+                midi_clock_pulse(ms);
+    }
+    ok &= t->nd_late > 2u * (6u * P16 / 16u) - 48u && t->nd_late < 2u * (6u * P16 / 16u) + 48u;
     seq_stop();
     song.g[G_CLOCK] = 0;
     midi_beat_samples = 0;
