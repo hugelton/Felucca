@@ -565,6 +565,29 @@ static uint32_t up_rank(uint32_t slot)         /* used slots before it */
     return n;
 }
 
+/* 1: track t's pattern will not fit a user-preset / PHRASES record (16 mono steps, no motion).
+ * The record has no room for longer patterns, chords, or automation: SAVE refuses and asks for PROJECT. */
+static int up_pat_no_room(const track_t *t)
+{
+    uint32_t i, slen = (uint32_t)clamp(t->p[P_SLEN], 1, (int32_t)NSTEP);
+    if (motion_count(t) || motion_lock_count(t))
+        return 1;
+    if (slen > 16u)
+        return 1;
+    for (i = 0; i < NSTEP; i++) {
+        const step_t *s = &t->step[i];
+        if (i >= 16u) {
+            if (s->time == ST_TIE)
+                return 1;
+            if (s->time == ST_NOTE && (s->n || s->hit))
+                return 1;
+        } else if (s->time == ST_NOTE && s->n > 1u) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* SAVE > USER page actions, with the message in the top bar. name: the save's or the rename's (0 or "": automatic);
  * cat: its category (0: the sound's, a rename keeps it) */
 static void up_ui_named(uint32_t op, uint32_t k, const char *name, uint32_t cat)   /* 0 load, 1 erase, 2 save, 3 rename */
@@ -585,6 +608,10 @@ static void up_ui_named(uint32_t op, uint32_t k, const char *name, uint32_t cat)
         if (up_has_pat(k))                              /* SAVE > PHRASES starts at its pattern */
             ui.ppick = (uint8_t)(NPATTERNS + up_pat_rank(k));
         ui_say("LOADED ", l);
+        return;
+    }
+    if (op == 2u && up_pat_no_room(TSEL)) {              /* (#344: phrase room is 16 mono steps, no motion) */
+        ui_message("NO ROOM - PROJECT");
         return;
     }
     rc = op == 1u ? up_put(k, 0) : op == 3u ? up_rename_cat(k, name, cat) : up_store_cat(k, name, cat);
