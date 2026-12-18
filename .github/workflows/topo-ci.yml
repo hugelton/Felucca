@@ -34,10 +34,7 @@ jobs:
             fi
           done
           if [ ! -f build/gen/felucca_samples.h ]; then
-            cat > build/gen/felucca_samples.h <<'EOF'
-#pragma once
-/* CI host-test stub when sample pack headers are not checked in */
-EOF
+            printf '#pragma once\n' > build/gen/felucca_samples.h
           fi
           cp -f build/gen/felucca_tables.h build/gen/felucca_samples.h firmware/src/ 2>/dev/null || true
           if [ -x ./tests/run_tests.sh ]; then
