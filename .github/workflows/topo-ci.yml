@@ -36,7 +36,15 @@ jobs:
           if [ ! -f build/gen/felucca_samples.h ]; then
             printf '#pragma once\n' > build/gen/felucca_samples.h
           fi
-          cp -f build/gen/felucca_tables.h build/gen/felucca_samples.h firmware/src/ 2>/dev/null || true
+          if [ -f tools/gen_fm6_patches.py ]; then
+            python3 tools/gen_fm6_patches.py build/gen/felucca_fm6.h || \
+              python3 tools/gen_fm6_patches.py --out build/gen/felucca_fm6.h || \
+              true
+          fi
+          if [ ! -f build/gen/felucca_fm6.h ]; then
+            printf '#pragma once\n' > build/gen/felucca_fm6.h
+          fi
+          cp -f build/gen/felucca_tables.h build/gen/felucca_samples.h build/gen/felucca_fm6.h firmware/src/ 2>/dev/null || true
           if [ -x ./tests/run_tests.sh ]; then
             CFLAGS="-Ibuild/gen -Ifirmware/src ${CFLAGS:-}" ./tests/run_tests.sh
           fi
