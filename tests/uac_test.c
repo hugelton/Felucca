@@ -1,4 +1,4 @@
-c
+
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* Host test of the USB audio input in src/usb.c (FELUCCA_UAC):
