@@ -24,16 +24,13 @@ jobs:
 
       - name: Generate headers & run host tests
         run: |
-          if [ -x ./build.sh ]; then
-            ./build.sh gen || true
+          mkdir -p build/gen
+          if [ -f tools/gen_tables.py ]; then
+            python3 tools/gen_tables.py --help || true
+            python3 tools/gen_tables.py build/gen/felucca_tables.h || true
           fi
-          for gen in tools/gen_tables.py tools/gen_headers.py tools/gen_aa_font.py; do
-            if [ -f "$gen" ]; then
-              python3 "$gen" || true
-            fi
-          done
           if [ -x ./tests/run_tests.sh ]; then
-            ./tests/run_tests.sh
+            CFLAGS="-Ibuild/gen ${CFLAGS:-}" ./tests/run_tests.sh
           fi
 
       - name: Upload generated outputs (if any)
