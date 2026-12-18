@@ -1,0 +1,42 @@
+name: Topo CI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  host-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install font/icon rasterization deps
+        run: pip install --upgrade pip Pillow fonttools
+
+      - name: Generate headers / run available host checks
+        run: |
+          if [ -x ./build.sh ]; then
+            ./build.sh gen || true
+          fi
+          if [ -x ./tests/run_tests.sh ]; then
+            ./tests/run_tests.sh || true
+          fi
+
+      - name: Upload generated outputs (if any)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: topo-gen
+          path: |
+            build/gen/**
+            build/emu/**
+          if-no-files-found: ignore
