@@ -12,6 +12,14 @@
 
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
 
+/* TOPO scratch buffers (split float L/R for topo_dsp_process_block) */
+#ifndef TOPO_MAX_CTL_FRAMES
+#define TOPO_MAX_CTL_FRAMES 256u
+#endif
+static float topo_buf_l[TOPO_MAX_CTL_FRAMES];
+static float topo_buf_r[TOPO_MAX_CTL_FRAMES];
+static float topo_mix_gain = 0.45f; /* adjust to taste against Felucca's mix_block */
+
 /* diagnostics, kept across resets and UBOOT entry: read with `fm1t memr` */
 #define DBG_MAGIC 0x44424731u                       /* "DBG1" */
 struct felucca_dbg {
@@ -38,10 +46,36 @@ static __attribute__((noinline)) void uac_tap_q15(int32_t *out, uint32_t n)
 }
 #endif
 
+static void topo_mix_into_q15(int32_t *out, uint32_t n)
+{
+    uint32_t i;
+    uint32_t frames = n;
+    if (!topo_initialized)
+        return;
+    if (frames > TOPO_MAX_CTL_FRAMES)
+        frames = TOPO_MAX_CTL_FRAMES;
+
+    topo_dsp_process_block(&topo_dsp, topo_buf_l, topo_buf_r, (int)frames);
+
+    for (i = 0; i < frames; i++) {
+        int32_t l_q15 = (int32_t)(topo_buf_l[i] * 32767.0f * topo_mix_gain);
+        int32_t r_q15 = (int32_t)(topo_buf_r[i] * 32767.0f * topo_mix_gain);
+        int32_t sum_l = out[2u * i] + l_q15;
+        int32_t sum_r = out[2u * i + 1u] + r_q15;
+        if (sum_l >  32767) sum_l =  32767;
+        if (sum_l < -32768) sum_l = -32768;
+        if (sum_r >  32767) sum_r =  32767;
+        if (sum_r < -32768) sum_r = -32768;
+        out[2u * i] = sum_l;
+        out[2u * i + 1u] = sum_r;
+    }
+}
+
 static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 -> 24 bit */
 {
     uint32_t i;
     mix_block(out, n);
+    topo_mix_into_q15(out, n);
 #if FELUCCA_UAC
     if (uac.feed)                                       /* the USB audio input: the same master output */
         uac_tap_q15(out, n);
@@ -161,5 +195,12 @@ static void audio_init(void)                   /* codec and ALNK0 bring-up (fm1_
     uint32_t i;
     for (i = 0; i < 2u * HALF_WORDS; i++)
         abuf[i] = 0;
+
+    if (!topo_initialized) {
+        float initial_bpm = (song.bpm > 30.0f) ? song.bpm : 90.0f;
+        topo_dsp_init(&topo_dsp, (float)FS, initial_bpm);
+        topo_initialized = 1;
+    }
+
     fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
 }
