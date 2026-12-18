@@ -22,13 +22,18 @@ jobs:
       - name: Install font/icon rasterization deps
         run: pip install --upgrade pip Pillow fonttools
 
-      - name: Generate headers / run available host checks
+      - name: Generate headers & run host tests
         run: |
           if [ -x ./build.sh ]; then
             ./build.sh gen || true
           fi
+          for gen in tools/gen_tables.py tools/gen_headers.py tools/gen_aa_font.py; do
+            if [ -f "$gen" ]; then
+              python3 "$gen" || true
+            fi
+          done
           if [ -x ./tests/run_tests.sh ]; then
-            ./tests/run_tests.sh || true
+            ./tests/run_tests.sh
           fi
 
       - name: Upload generated outputs (if any)
