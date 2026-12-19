@@ -1609,6 +1609,38 @@ static void style_apply(void)
     }
 }
 
+#if FELUCCA_TOPO
+/* Topo: TOPO's contour overlay (~15-20 FPS, every 4th UI frame): faint elevation bands over the graph region, from the
+ * selected track's drone (eng_topo.c topo_dsp_of: drawn only while that track plays TOPO): FLT the number of bands,
+ * WARB their shift, DTUNE their stagger, CHOR their length */
+static void topo_draw_contours(void)
+{
+    const TopoDroneDSP *d = topo_dsp_of(TSEL);
+    uint32_t gy, gh, band, bands;
+    int32_t shift;
+    if (!d || ui.uboot || ui.menu || name_on() || ui.confirm || seq_counting())
+        return;
+    if ((ui.frame & 3u) != 0u)
+        return;
+    gy = graph_y();
+    gh = graph_h();
+    if (gh < 12u || gy + gh > Y_FOOT)
+        return;
+    bands = 3u + (uint32_t)(d->flt * 4.0f);
+    shift = (int32_t)(d->warb * 12.0f);
+    for (band = 0; band < bands; band++) {
+        uint32_t y = gy + 2u + ((band * (gh - 4u)) / bands);
+        int32_t x = 8 + (((int32_t)band * (int32_t)(d->detune * 28.0f) + shift) % 36);
+        uint32_t w = 24u + (uint32_t)(d->chor * 40.0f);
+        if (x < 4)
+            x = 4;
+        if ((uint32_t)x + w > 236u)
+            w = 236u - (uint32_t)x;
+        lcd_fill((uint32_t)x, y, w, 1u, (band & 1u) ? T_RULE : T_MID);
+    }
+}
+#endif
+
 static void ui_draw_page(uint32_t counting);
 static void ui_draw(void)
 {
@@ -1622,6 +1654,9 @@ static void ui_draw(void)
     if (!scr_frame())                                   /* MENU > SCREEN OFF: dark (or waking), nothing drawn */
         return;
     ui_draw_page(counting);
+#if FELUCCA_TOPO
+    topo_draw_contours();
+#endif
     scr_shown();
 }
 static void ui_draw_page(uint32_t counting)

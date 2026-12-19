@@ -227,6 +227,11 @@ static const uint8_t MIDI_CC_ENG[NENGINES] = {
 #endif
 #if FELUCCA_ADPCM
     0x00,                                             /* ADPCM - (no filter) */
+#elif FELUCCA_TOPO
+    0x00,                                             /* 14: ADPCM not built */
+#endif
+#if FELUCCA_TOPO
+    0x30,                                             /* TOPO FLT (CC74; CC71 none) */
 #endif
 };
 /* a CC sets parameter id of track t as a knob would: 0..127 over its range */

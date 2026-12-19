@@ -35,12 +35,24 @@
 #if FELUCCA_ADPCM && !FELUCCA_SLICE
 #error "FELUCCA_ADPCM needs FELUCCA_SLICE (ADPCM is engine 14, after SLICE)"
 #endif
+#ifndef FELUCCA_TOPO
+#define FELUCCA_TOPO 1           /* Topo: the TOPO drone engine (eng_topo.c), engine 15; FELUCCA_TOPO=0 builds without it */
+#endif
+#if FELUCCA_TOPO && !FELUCCA_SLICE
+#error "FELUCCA_TOPO needs FELUCCA_SLICE (TOPO is engine 15, after SLICE 13 and ADPCM's 14)"
+#endif
+#if FELUCCA_TOPO                 /* TOPO is 15: without ADPCM, 14 is a placeholder (engines.c ENG_ADPCM_GONE) */
+#define NENGINES 16u
+#else
 #define NENGINES (13 + FELUCCA_SLICE + FELUCCA_ADPCM)   /* SLICE (13), then ADPCM (14): the other engines keep their
                                                          * numbers */
+#endif
 #define ENGI_ADPCM 14u
+#define ENGI_TOPO 15u
 #define ENGI_DIGITAL 1u          /* reserved without FELUCCA_FM4: never selectable (eng_ok), its sounds load as FM6 */
-#define NENG_SHOWN (NENGINES - !FELUCCA_FM4)   /* the engines one can pick: PRESETS, the EDIT layer, the editor,
-                                                * in the display order of engines.c ENGINE_ORDER */
+#define NENG_SHOWN (NENGINES - !FELUCCA_FM4 - (FELUCCA_TOPO && !FELUCCA_ADPCM))   /* the engines one can pick:
+                                                * PRESETS, the EDIT layer, the editor, in the display order of
+                                                * engines.c ENGINE_ORDER (not DIGITAL's 1 or ADPCM's 14 unbuilt) */
 #define UP_SLOTS 32u             /* user presets (upreset.c) */
 
 /* ------------------------------------------------------- parameters --- */

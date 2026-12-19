@@ -23,6 +23,14 @@ static uint8_t *fav_bit(uint32_t engine, uint32_t preset, uint8_t *mask)   /* th
         return &favorites.factory[15][13];
     }
 #endif
+#if FELUCCA_TOPO
+    /* Topo: TOPO (15, up to 16 presets) in the last two bytes of SLICE's row, factory[13][30..31]: bits of SLICE presets
+     * 240..255, which SLICE (2 presets) never reaches; every older setting has them 0 (no favourites) */
+    if (engine == ENGI_TOPO && preset < 16u) {
+        *mask = (uint8_t)(1u << (preset % 8u));
+        return &favorites.factory[13][30u + preset / 8u];
+    }
+#endif
     return 0;
 }
 static int favorite_has(uint32_t engine, uint32_t preset)
