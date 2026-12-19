@@ -2,7 +2,7 @@
 
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 
-> Felucca is not actively maintained. I'm now developing [Fune](https://github.com/hugelton/Fune).
+> **Felucca 1.x is now Legacy** and receives bug fixes only. Its official successor is **[Fune](https://github.com/hugelton/Fune)**, a small music studio for multiple platforms ([web installer for the FM-1](https://hugelton.com/fune/install/)). Fune is not compatible with Felucca: songs, presets and plugins do not carry over.
 
 Felucca is open-source custom synthesizer firmware for the **M-VAVE FM-1**.
 
