@@ -145,21 +145,11 @@ static struct { uint32_t stage; } felucca_dbg;
 #ifndef FELUCCA_VERSION
 #define FELUCCA_VERSION "TEST"
 #endif
-/* Topo CI host-test shims: Topo symbols that ui_draw.c / ui_layer.c use but whose source is not part of
- * this test build yet. Declared here, before the firmware includes, so the calls see them. */
-static int topo_initialized;                       /* ui_draw.c topo_draw_contours: 0 = contours not drawn */
-static struct { float filter_cutoff; } topo_dsp;   /* ui_draw.c topo_draw_contours */
-static int rec_tap(void) { return 0; }             /* ui_layer.c layer_tap */
-static int page_tap(uint32_t btn) { (void)btn; return 0; }   /* ui_layer.c layer_tap */
-static void edit_param(uint32_t k, int32_t s) { (void)k; (void)s; }   /* ui_layer.c layer_knob */
-/* not in Topo's firmware (CI run #26): no-op stand-ins, so the tests that rely on them do not test the real thing */
-static void ui_input(void) {}
-static uint32_t key_leds(uint32_t bank) { (void)bank; return 0u; }
-static void ui_leds(void) {}
-static void act_do(void) {}
-static uint32_t arp_led(void) { return 0u; }
-static int live_rec_sel(void) { return 0; }
-
+/* Topo: the drone engine's state, which ui_draw.c topo_draw_contours reads (firmware/src/audio.c owns it; this
+ * test does not run the drone, so it stays at zero and the contours are not drawn) */
+#include "../firmware/src/drone_dsp.h"
+static TopoDroneDSP topo_dsp;
+static int topo_initialized;
 #include "../firmware/src/gfx.c"
 #include "../firmware/src/panel.c"
 #include "../firmware/src/ui.c"

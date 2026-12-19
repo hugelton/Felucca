@@ -56,7 +56,7 @@ static int test_usb_sysex(void)
     static uint8_t msg[700], got[700];
     const uint8_t *p = 0;
     uint32_t n, i, len = 0;
-    int bad = 0, enc_ok = 1, rt_ok = 1, cin_ok;
+    int bad = 0, enc_ok = 1, rt_ok = 1, cin_ok, ok;
     usb.config = 1;
     for (n = 2; n <= 40u; n++) {                       /* every length mod 3, through the ring */
         msg[0] = 0xF0;
@@ -75,11 +75,15 @@ static int test_usb_sysex(void)
     bad += check("usb: ota_wire_send packets (CIN 4.. then 5/6/7)", enc_ok);
     bad += check("usb: received frame == the bytes between F0 and F7", rt_ok);
 
+    /* felucca-bsp 34a15b9 (Felucca 1.8.5): received frames queue (chip/usb.c sx_queue, bsp tests/sysex_queue_test.c)
+     * where they used to be dropped while one waited: the second waits behind the first */
     feed((const uint8_t *)"\xF0\x01\x02\xF7", 4);
     feed((const uint8_t *)"\xF0\x03\x04\x05\xF7", 5);
-    bad += check("usb: a frame while one is pending is dropped",
-                 sysex_peek(&p, &len) && len == 2u && p[0] == 1 && p[1] == 2);
+    ok = sysex_peek(&p, &len) && len == 2u && p[0] == 1 && p[1] == 2;
     ota_frame_done();
+    ok = ok && sysex_peek(&p, &len) && len == 3u && p[0] == 3 && p[1] == 4 && p[2] == 5;
+    ota_frame_done();
+    bad += check("usb: a frame while one is pending waits behind it", ok && !sysex_peek(&p, &len));
 
     feed((const uint8_t *)"\xF0\x11\x12", 3);           /* cut off by the next F0 */
     feed((const uint8_t *)"\xF0\x21\xF7", 3);

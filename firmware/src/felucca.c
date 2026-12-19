@@ -95,9 +95,6 @@ static __attribute__((noinline)) int c1_wait(void) { return fm1_cpu1_wait(); }  
 #include "voice.c"
 #include "slicer.c"              /* per-track SLICER insert, used by fx.c */
 #include "fx.c"
-#include "drone_dsp.c"
-static TopoDroneDSP topo_dsp;
-static int topo_initialized = 0;
 
 /* ------------------------------------------------- MIDI, sequencer --- */
 #include "../bsp/chip/usb.c"

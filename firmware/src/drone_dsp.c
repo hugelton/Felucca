@@ -151,8 +151,8 @@ void topo_dsp_process_block(TopoDroneDSP *dsp, float *out_l, float *out_r, int n
         float flutter = fast_sin(dsp->flt_phase) * (0.55f + 0.25f * dsp->brown_walk);
         float tape_cents = (wow * 16.0f + flutter * 7.5f + dsp->brown_walk * 7.0f) * dsp->warb;
 
-        float mix_l = 0.0f;
-        float mix_r = 0.0f;
+        float drone_mix_l = 0.0f;
+        float drone_mix_r = 0.0f;
 
         for (int v = 0; v < TOPO_VOICES; v++) {
             float rate = fmaxf(0.015f, bar_hz * DRIFT_MULT[v] * (0.65f + dsp->chor * 0.7f));
@@ -267,13 +267,13 @@ void topo_dsp_process_block(TopoDroneDSP *dsp, float *out_l, float *out_r, int n
             }
 
             float pan = (float)v / (float)(TOPO_VOICES - 1);
-            mix_l += x * (1.0f - pan * 0.65f);
-            mix_r += x * (0.35f + pan * 0.65f);
+            drone_mix_l += x * (1.0f - pan * 0.65f);
+            drone_mix_r += x * (0.35f + pan * 0.65f);
         }
 
         float hiss = rand_bipolar(&dsp->rng) * 0.0035f * dsp->warb;
-        float dry_l = soft_clip(mix_l * 0.28f) + hiss;
-        float dry_r = soft_clip(mix_r * 0.28f) + hiss;
+        float dry_l = soft_clip(drone_mix_l * 0.28f) + hiss;
+        float dry_r = soft_clip(drone_mix_r * 0.28f) + hiss;
 
         float dm = (wow * 180.0f + flutter * 55.0f + dsp->brown_walk * 140.0f) * dsp->warb;
         int d_l = (int)(beat_samples * 0.75f + dm);

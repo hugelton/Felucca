@@ -1622,12 +1622,12 @@ static void topo_draw_contours(void)
     gh = graph_h();
     if (gh < 12u || gy + gh > Y_FOOT)
         return;
-    bands = 3u + (uint32_t)(topo_dsp.filter_cutoff * 4.0f);
-    shift = (int32_t)(topo_dsp.warble * 12.0f);
+    bands = 3u + (uint32_t)(topo_dsp.flt * 4.0f);
+    shift = (int32_t)(topo_dsp.warb * 12.0f);
     for (band = 0; band < bands; band++) {
         uint32_t y = gy + 2u + ((band * (gh - 4u)) / bands);
         int32_t x = 8 + (((int32_t)band * (int32_t)(topo_dsp.detune * 28.0f) + shift) % 36);
-        uint32_t w = 24u + (uint32_t)(topo_dsp.chorus_mix * 40.0f);
+        uint32_t w = 24u + (uint32_t)(topo_dsp.chor * 40.0f);
         if (x < 4)
             x = 4;
         if ((uint32_t)x + w > 236u)
