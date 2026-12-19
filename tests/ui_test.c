@@ -145,6 +145,14 @@ static struct { uint32_t stage; } felucca_dbg;
 #ifndef FELUCCA_VERSION
 #define FELUCCA_VERSION "TEST"
 #endif
+/* Topo CI host-test shims: Topo symbols that ui_draw.c / ui_layer.c use but whose source is not part of
+ * this test build yet. Declared here, before the firmware includes, so the calls see them. */
+static int topo_initialized;                       /* ui_draw.c topo_draw_contours: 0 = contours not drawn */
+static struct { float filter_cutoff; } topo_dsp;   /* ui_draw.c topo_draw_contours */
+static int rec_tap(void) { return 0; }             /* ui_layer.c layer_tap */
+static int page_tap(uint32_t btn) { (void)btn; return 0; }   /* ui_layer.c layer_tap */
+static void edit_param(uint32_t k, int32_t s) { (void)k; (void)s; }   /* ui_layer.c layer_knob */
+
 #include "../firmware/src/gfx.c"
 #include "../firmware/src/panel.c"
 #include "../firmware/src/ui.c"
@@ -157,19 +165,6 @@ static struct { uint32_t stage; } felucca_dbg;
 #include "../firmware/src/ui_layer.c"
 #include "../firmware/src/upreset.c"
 #include "../firmware/src/project.c"
-
-/* Temporary Topo CI host-test shims for symbols missing/ordered later in fork */
-static int rec_tap(void) { return 0; }
-static int page_tap(uint32_t btn) { (void)btn; return 0; }
-static void edit_param(uint32_t k, int32_t s) { (void)k; (void)s; }
-static void ui_input(void) {}
-static uint32_t key_leds(uint32_t bank) { (void)bank; return 0u; }
-static void ui_leds(void) {}
-static void act_do(void) {}
-static uint32_t arp_led(void) { return 0u; }
-static int live_rec_sel(void) { return 0; }
-
-static int check(const char *what, int ok)
 
 static int check(const char *what, int ok)
 {
@@ -3831,10 +3826,6 @@ static void host_slot_make(uint32_t k)                /* USR k + 1: 2 s at 22.05
     h->zone[0].root16 = 60 * 16;
     h->zone[0].hi = 127;
 }
-/* Temporary Topo CI host-test shims until fork symbols are reconciled */
-static void act_do(void) {}
-static uint32_t arp_led(void) { return 0u; }
-static int live_rec_sel(void) { return 0; }
 static int test_slices(void)
 {
     static const char *const CYC_S[] = {"EDIT 1", "EDIT 2", "SLICES", "VOICE", "VOICE 2", "VOICE 3", "EDIT 1"};
