@@ -44,7 +44,16 @@ jobs:
           if [ ! -f build/gen/felucca_fm6.h ]; then
             printf '#pragma once\n' > build/gen/felucca_fm6.h
           fi
-          cp -f build/gen/felucca_tables.h build/gen/felucca_samples.h build/gen/felucca_fm6.h firmware/src/ 2>/dev/null || true
+          for fgen in tools/gen_fonts.py tools/gen_ui_fonts.py tools/build_fonts.py; do
+            if [ -f "$fgen" ]; then
+              python3 "$fgen" build/gen/ui_fonts.h && break || true
+            fi
+          done
+          if [ ! -f build/gen/ui_fonts.h ]; then
+            echo "ERROR: missing build/gen/ui_fonts.h (check tools/ for the font generator script)" >&2
+            exit 1
+          fi
+          cp -f build/gen/felucca_tables.h build/gen/felucca_samples.h build/gen/felucca_fm6.h build/gen/ui_fonts.h firmware/src/ 2>/dev/null || true
           if [ -x ./tests/run_tests.sh ]; then
             CFLAGS="-Ibuild/gen -Ifirmware/src ${CFLAGS:-}" ./tests/run_tests.sh
           fi
