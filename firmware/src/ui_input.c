@@ -202,7 +202,6 @@ static uint32_t grid_beats(void)
     }
     return m;
 }
-
 /* the DRUM grid's keys that do something, bit k = key k (they glow with the idle LEDs, ui_leds): the page's steps
 - within LEN, the lane keys, ACC, the page keys while there is more than one page */
 static uint32_t grid_glow(void)
@@ -210,4 +209,7 @@ static uint32_t grid_glow(void)
     uint32_t k, m = 0, len = (uint32_t)TSEL->p[P_SLEN];
     for (k = 0; k < 27u; k++) {
         uint32_t p = key_place(k);
-        m |= (uint32_t)(!key_black(k) ? ui.bank * 16u + p < len
+        m |= (uint32_t)(!key_black(k) ? (ui.bank * 16u + p < len ? 1u : 0u) : 0u) << k;
+    }
+    return m;
+}
