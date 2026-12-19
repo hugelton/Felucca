@@ -30,6 +30,7 @@
 <main>
   <button class="lang" id="lang"></button>
   <h1>Felucca</h1>
+  <p class="small" id="fune" style="border:1px solid var(--dim); padding:8px 12px"><span data-t="funeA"></span> <a href="https://github.com/hugelton/Fune" target="_blank" rel="noopener" style="color:inherit">Fune</a><span data-t="funeB"></span> <a href="https://hugelton.com/fune/install/" target="_blank" rel="noopener" style="color:inherit" data-t="funeInstall"></a></p>
   <p data-t="intro"></p>
   <p data-t="warn"></p>
   <p class="small" data-t="direct"></p>
@@ -734,6 +735,7 @@ class BackupConnection {
 const $ = (id) => document.getElementById(id);
 const TEXT = {
   ja: {
+    funeA: "Felucca 1.x はレガシー版（必要に応じてバグ修正）です。Hügelton による Felucca の後継は ", funeB: "（複数のプラットフォームで動く小さな音楽スタジオ）。Felucca の曲・プリセット・プラグインは現時点では Fune に引き継げません。切り替える前にエディタでバックアップしてください。", funeInstall: "Fune のインストーラー",
     intro: "FM-1 を USB で接続してください。（Chrome か Edge で使えます）",
     warn: "書き込み中は USB を抜かないでください。",
     install: "インストール", other: "English",
@@ -765,6 +767,7 @@ const TEXT = {
     license: "GPL-3.0、無保証。ソース:",
   },
   en: {
+    funeA: "Felucca 1.x is now Legacy (bug fixes as needed). Hügelton's successor to Felucca is ", funeB: ", a small music studio for multiple platforms. Felucca songs, presets and plugins do not currently carry over to Fune. Back up your Felucca work in the editor before switching.", funeInstall: "Fune installer",
     intro: "Connect the FM-1 by USB. (Works in Chrome or Edge.)",
     warn: "Do not unplug the USB cable while writing.",
     install: "Install", other: "日本語",
