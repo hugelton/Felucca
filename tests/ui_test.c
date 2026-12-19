@@ -145,11 +145,6 @@ static struct { uint32_t stage; } felucca_dbg;
 #ifndef FELUCCA_VERSION
 #define FELUCCA_VERSION "TEST"
 #endif
-/* Topo: the drone engine's state, which ui_draw.c topo_draw_contours reads (firmware/src/audio.c owns it; this
- * test does not run the drone, so it stays at zero and the contours are not drawn) */
-#include "../firmware/src/drone_dsp.h"
-static TopoDroneDSP topo_dsp;
-static int topo_initialized;
 #include "../firmware/src/gfx.c"
 #include "../firmware/src/panel.c"
 #include "../firmware/src/ui.c"

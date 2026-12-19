@@ -24,13 +24,13 @@
 #endif
 #ifndef FELUCCA_UAC_AS_FIRST
 #define FELUCCA_UAC_AS_FIRST 1   /* bsp/chip/usb.c (off there by default): the audio streaming interface first in the AC
- * collection, as since 1.5.1 (#67: macOS) */
+                                  * collection, as since 1.5.1 (#67: macOS) */
 #endif
 #ifndef FELUCCA_UAC_MIDI_LAST
 #define FELUCCA_UAC_MIDI_LAST 1  /* bsp/chip/usb.c (off there by default): the audio streaming interface right after the
- * audio control one and MIDI last, the collection in that order (#67: macOS 13 .. 15 show
- * no audio device while MIDI is interface 1, whatever the collection's order; MIDI stays
- * in the collection for Linux). It replaces FELUCCA_UAC_AS_FIRST. 0: 1.5.1 .. 1.8's layout */
+                                  * audio control one and MIDI last, the collection in that order (#67: macOS 13 .. 15 show
+                                  * no audio device while MIDI is interface 1, whatever the collection's order; MIDI stays
+                                  * in the collection for Linux). It replaces FELUCCA_UAC_AS_FIRST. 0: 1.5.1 .. 1.8's layout */
 #endif
 #ifndef FELUCCA_UAC_TONE
 #define FELUCCA_UAC_TONE 0       /* bench: the USB input sends test triangles instead of the music */
@@ -43,16 +43,16 @@
 #endif
 #ifndef FELUCCA_CPU2
 #define FELUCCA_CPU2 1           /* 1 (1.6.1): the second core is built in and renders some parts when MENU > SYSTEM >
- * 2ND CORE is ON (BETA; OFF by default: one core, as 1.6; bsp/chip/fm1_cpu1.h, fx.c
- * mix_block). 0 (FELUCCA_CPU2=0 build.py): none of it (no core 1 stack, waiting loop,
- * buffers or menu row). (The same default: core.h) */
+                                  * 2ND CORE is ON (BETA; OFF by default: one core, as 1.6; bsp/chip/fm1_cpu1.h, fx.c
+                                  * mix_block). 0 (FELUCCA_CPU2=0 build.py): none of it (no core 1 stack, waiting loop,
+                                  * buffers or menu row). (The same default: core.h) */
 #endif
 #define FM1_CPU1 FELUCCA_CPU2      /* felucca-bsp chip/fm1_cpu1.h: the second core is built in (fm1_irq.h hands its
- * faults to it); every reset holds it first either way (chip/fm1_sys.h) */
+                                    * faults to it); every reset holds it first either way (chip/fm1_sys.h) */
 #define FM1_CPU1_FALLBACK 1        /* a misread, a fault or a late job: core 1 retired, one core until power-off (and
- * main.c turns 2ND CORE off), not a restart: as Felucca's own second core did */
+                                    * main.c turns 2ND CORE off), not a restart: as Felucca's own second core did */
 #define FM1_CRASH_CTX_N 1u         /* chip/fm1_irq.h: the registers of the last crash only (80 B of .noinit; four would
- * not fit beside the project slots) */
+                                    * not fit beside the project slots) */
 #ifndef FELUCCA_VERSION
 #define FELUCCA_VERSION "v1.8.5" /* shown in the menu, the console and the editor; build.py --release X.Y */
 #endif
@@ -71,7 +71,7 @@
 #define C1_ON() fm1_cpu1_on                  /* fx.c mix_block: a second core is answering */
 #define C1_RUN(fn, arg) fm1_cpu1_run(fn, arg)
 static __attribute__((noinline)) int c1_wait(void) { return fm1_cpu1_wait(); }   /* out of line: its retirement
- * path (chip/fm1_cpu1.h fm1_cpu1_retire) stays out of the audio ISR */
+                                                 * path (chip/fm1_cpu1.h fm1_cpu1_retire) stays out of the audio ISR */
 #define C1_WAIT() c1_wait()
 #endif
 #include "keytouch.h"        /* 1.8 AFTERTOUCH: the scan's hooks (MPL-2.0, from fm1-base), before fm1_input.h */
