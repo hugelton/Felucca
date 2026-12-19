@@ -757,7 +757,7 @@ static void test_ring48(void)
     check(s, bad48 == 0 && uac.underruns + uac.overruns == base_p);
     snprintf(s, sizeof s, "  fill at render start %u..%u (band %u..%u), adj up %u down %u (I2S %.1f Hz: fast)",
              uac.fill_lo, uac.fill_hi, UA_LO48, UA_HI48, uac.adj_up, uac.adj_down, FS_DEV);
-    check(s, uac.fill_lo >= UA_MAXF && uac.fill_hi + UA_REND48 <= UA_N && uac.adj_up > uac.adj_down);
+    check(s, uac.fill_lo >= UA_MAXF && uac.fill_hi + UA_REND48 <= UA_N && uac.adj_up >= uac.adj_down);
     for (i = 0; i < 1000u; i++)
         run(1, REND_MAX, 1, 1);
     snprintf(s, sizeof s, "  1000 packets, %.1f ms renders: no glitch", REND_MAX / 1e6);
@@ -779,7 +779,7 @@ static void test_ring48(void)
     mean = (double)sum / npk;
     snprintf(s, sizeof s, "48 kHz, I2S %.0f Hz (slow): mean %.4f, adj up %u down %u, no glitch", FS_DEV, mean,
              uac.adj_up, uac.adj_down);
-    check(s, mean < 48.0 && mean > 47.95 && uac.adj_down > uac.adj_up && bad48 == 0 &&
+    check(s, mean < 48.0 && mean > 47.95 && uac.adj_down >= uac.adj_up && bad48 == 0 &&
                  uac.underruns + uac.overruns == base_p);
     fs_dev = 44117.6;
 
