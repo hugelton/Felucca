@@ -157,10 +157,6 @@ static struct { uint32_t stage; } felucca_dbg;
 #include "../firmware/src/ui_layer.c"
 #include "../firmware/src/upreset.c"
 #include "../firmware/src/project.c"
-#include "../firmware/src/ui_input.c"
-#include "../firmware/src/ui_layer.c"
-#include "../firmware/src/upreset.c"
-#include "../firmware/src/project.c"
 
 /* Temporary Topo CI host-test shims for symbols missing/ordered later in fork */
 static int rec_tap(void) { return 0; }
