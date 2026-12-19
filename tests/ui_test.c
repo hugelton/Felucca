@@ -152,6 +152,13 @@ static struct { float filter_cutoff; } topo_dsp;   /* ui_draw.c topo_draw_contou
 static int rec_tap(void) { return 0; }             /* ui_layer.c layer_tap */
 static int page_tap(uint32_t btn) { (void)btn; return 0; }   /* ui_layer.c layer_tap */
 static void edit_param(uint32_t k, int32_t s) { (void)k; (void)s; }   /* ui_layer.c layer_knob */
+/* not in Topo's firmware (CI run #26): no-op stand-ins, so the tests that rely on them do not test the real thing */
+static void ui_input(void) {}
+static uint32_t key_leds(uint32_t bank) { (void)bank; return 0u; }
+static void ui_leds(void) {}
+static void act_do(void) {}
+static uint32_t arp_led(void) { return 0u; }
+static int live_rec_sel(void) { return 0; }
 
 #include "../firmware/src/gfx.c"
 #include "../firmware/src/panel.c"
