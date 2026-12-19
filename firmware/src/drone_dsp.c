@@ -46,7 +46,7 @@ static const float TOPO_SINE_LUT[SINE_LUT_SIZE] = {
 static const float DRIFT_MULT[TOPO_VOICES]   = { 0.37f, 0.23f, 0.19f, 0.13f };
 static const float VOICE_SPREAD[TOPO_VOICES] = { -1.0f, -0.35f, 0.40f, 1.0f };
 static const float DEFAULT_FMAJ9[TOPO_VOICES] = { 174.61f, 261.63f, 329.63f, 392.00f };
-static const float SUB_MULT[TOPO_VOICES] = { 0.5f, 0.75f, 1.0f, 1.5f };   /* MONO SUB: the voices on voice 0's note */
+static const float SUB_MULT[TOPO_VOICES] = { 0.5f, 0.75f, 1.0f, 1.5f };   /* MONO SUB: the voices on the lowest note */
 
 static const float FIXED_TIMB = 0.24f;
 static const float MAX_DETUNE_CENTS = 35.0f;
@@ -200,6 +200,12 @@ static void topo_dsp_process_block(TopoDroneDSP *dsp, float *out_l, float *out_r
 
         float drone_mix_l = 0.0f;
         float drone_mix_r = 0.0f;
+        float anchor = 0.0f;                    /* MONO SUB: the lowest sounding note (all four voices are on it) */
+        if (dsp->engine == TOPO_ENGINE_MONO_SUB_DRONE) {
+            for (int v = 0; v < TOPO_VOICES; v++)
+                if (dsp->level[v] > 0.0f && dsp->notes_hz[v] > 0.0f && (anchor == 0.0f || dsp->notes_hz[v] < anchor))
+                    anchor = dsp->notes_hz[v];
+        }
 
         for (int v = 0; v < TOPO_VOICES; v++) {
             if (dsp->level[v] <= 0.0f)
@@ -213,7 +219,7 @@ static void topo_dsp_process_block(TopoDroneDSP *dsp, float *out_l, float *out_r
 
             float base_note = dsp->notes_hz[v];
             if (dsp->engine == TOPO_ENGINE_MONO_SUB_DRONE) {
-                base_note = dsp->notes_hz[0] * SUB_MULT[v];
+                base_note = anchor * SUB_MULT[v];
             }
 
             float freq = base_note * fast_cents_to_ratio(cents);
