@@ -3818,6 +3818,10 @@ static void host_slot_make(uint32_t k)                /* USR k + 1: 2 s at 22.05
     h->zone[0].root16 = 60 * 16;
     h->zone[0].hi = 127;
 }
+/* Temporary Topo CI host-test shims until fork symbols are reconciled */
+static void act_do(void) {}
+static uint32_t arp_led(void) { return 0u; }
+static int live_rec_sel(void) { return 0; }
 static int test_slices(void)
 {
     static const char *const CYC_S[] = {"EDIT 1", "EDIT 2", "SLICES", "VOICE", "VOICE 2", "VOICE 3", "EDIT 1"};
