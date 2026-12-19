@@ -2,7 +2,9 @@
 
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 
-> **Felucca 1.x is now Legacy** and receives bug fixes only. Its official successor is **[Fune](https://github.com/hugelton/Fune)**, a small music studio for multiple platforms ([web installer for the FM-1](https://hugelton.com/fune/install/)). Fune is not compatible with Felucca: songs, presets and plugins do not carry over.
+> **Felucca 1.x is now Legacy** and receives bug fixes as needed. **[Fune](https://github.com/hugelton/Fune)**, a small music studio for multiple platforms, is Hügelton's successor to Felucca ([web installer for the FM-1](https://hugelton.com/fune/install/)). Fune is currently not compatible with Felucca: songs, presets and plugins do not currently carry over.
+>
+> Before switching to Fune, save a full backup with the [web editor](https://hugelton.github.io/Felucca/webapp/editor/) (BACKUP > Save). To return to Felucca from Fune, put M-VAVE's official firmware back with their updater, then install Felucca with the [web installer](https://hugelton.github.io/Felucca/); restore the backup from the web editor (BACKUP > Restore).
 
 Felucca is open-source custom synthesizer firmware for the **M-VAVE FM-1**.
 
