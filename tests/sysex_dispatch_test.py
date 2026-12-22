@@ -120,7 +120,7 @@ static int editor_race(uint32_t cmd, uint8_t first, uint8_t second)
                cmd, first, second, expected_n, host_wire_n);
         return 1;
     }
-    if (sx_ready || sx_busy) { puts("FAIL: answered editor frame remains owned"); return 1; }
+    if (sx_made != sx_taken || sx_busy) { puts("FAIL: answered editor frame remains owned"); return 1; }
     printf("PASS: cmd %u [%u,%u] complete %u-byte reply survives arrival between services\n", cmd, first, second, expected_n);
     return 0;
 }
@@ -139,7 +139,7 @@ static int identity(uint32_t race)
     if (!rounds(race)) return 1;
     uint32_t n = host_wire_n > 2u ? ota_unpack7(host_wire + 1, host_wire_n - 2u, decoded, sizeof decoded) : 0u;
     if (n != 34u || decoded[0] || decoded[1] != 0x59 || decoded[2] != 0x11 || decoded[3] != 27u ||
-        memcmp(decoded + 6, FELUCCA_ID, sizeof FELUCCA_ID - 1u) || sx_ready || sx_busy) {
+        memcmp(decoded + 6, FELUCCA_ID, sizeof FELUCCA_ID - 1u) || sx_made != sx_taken || sx_busy) {
         puts("FAIL: M-UPGRADE identity not answered/released");
         return 1;
     }
@@ -153,7 +153,7 @@ static int unknown(uint32_t race)
     dispatch_frame_n = sizeof request;
     prepare(race);
     if (!rounds(race)) return 1;
-    if (host_wire_n || sx_ready || sx_busy) { puts("FAIL: unknown frame not discarded cleanly"); return 1; }
+    if (host_wire_n || sx_made != sx_taken || sx_busy) { puts("FAIL: unknown frame not discarded cleanly"); return 1; }
     /* Cleanup must also leave room for the next legitimate editor request. */
     editor_frame(ED_DESC, 0, 29);
     publish_frame();

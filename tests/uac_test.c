@@ -38,6 +38,8 @@
 #define FELUCCA_UAC 1
 static void fm1_delay_ms(uint32_t ms) { (void)ms; }
 #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"   /* SIE register macros (never touched here) */
+static uint32_t host_ticks(void);                        /* the crystal (fm1_ticks): 544 an I2S frame */
+#define FELUCCA_UAC_CLOCK() host_ticks()
 #include "../firmware/bsp/chip/usb.c"
 
 static int fails;
@@ -235,6 +237,15 @@ static void take_packet(void)
 static void on_prime(void);
 /* run for `ms`; renders take `rend_ns` (or vary with the load when 0); consumer / producer can be paused */
 static uint64_t now_ns, next_half, next_pkt;
+static uint32_t host_ticks(void)                         /* (accumulated: FS_DEV changes mid-run) */
+{
+    static uint64_t last;
+    static double t;
+    if (now_ns > last)
+        t += (double)(now_ns - last) * FS_DEV * UA_TPF / 1e9;
+    last = now_ns;
+    return (uint32_t)(uint64_t)t;
+}
 static uint32_t blocks_left;
 static uint64_t next_block, rend_len;
 static uint32_t lcg = 12345;
@@ -308,7 +319,7 @@ static void test_ring(void)
     check(s, (double)sum / npk > 44.05 && (double)sum / npk < 44.2);
     check("  every frame once, in order; no underrun / overrun", cons_bad == 0 && cons_rep == 0 &&
           uac.underruns + uac.overruns == base_p && cons_n - base_n == sum);
-    snprintf(s, sizeof s, "  fill at render start stays %u..%u (band %u..%u)", uac.fill_lo, uac.fill_hi, UA_LO, UA_HI);
+    snprintf(s, sizeof s, "  fill at render start stays %u..%u (band %u..%u)", uac.fill_lo, uac.fill_hi, UA_PRIME, UA_HI);
     check(s, uac.fill_lo >= 46u && uac.fill_hi + HALF_FRAMES <= UA_N);
     memset(sizes, 0, sizeof sizes);
     npk = 0;
@@ -741,15 +752,15 @@ static void test_ring48(void)
     snprintf(s, sizeof s, "  every frame = the resampled render, in order (%u off); no underrun / overrun", bad48);
     check(s, bad48 == 0 && uac.underruns + uac.overruns == base_p);
     snprintf(s, sizeof s, "  fill at render start %u..%u (band %u..%u), adj up %u down %u (I2S %.1f Hz: fast)",
-             uac.fill_lo, uac.fill_hi, UA_LO48, UA_HI48, uac.adj_up, uac.adj_down, FS_DEV);
-    check(s, uac.fill_lo >= UA_MAXF && uac.fill_hi + UA_REND48 <= UA_N && uac.adj_up > uac.adj_down);
+             uac.fill_lo, uac.fill_hi, UA_PRIME48, UA_HI48, uac.adj_up, uac.adj_down, FS_DEV);
+    check(s, uac.fill_lo >= UA_MAXF && uac.fill_hi + UA_REND48 <= UA_N);   /* (the crystal paces: no steering to count) */
     for (i = 0; i < 1000u; i++)
         run(1, REND_MAX, 1, 1);
     snprintf(s, sizeof s, "  1000 packets, %.1f ms renders: no glitch", REND_MAX / 1e6);
     check(s, bad48 == 0 && uac.underruns + uac.overruns == base_p);
 
     /* a slow I2S clock: the ring drains, packets one frame shorter now and then */
-    fs_dev = 44085.0;
+    fs_dev = 44104.4;                                   /* -300 ppm (the stream's trim reaches +-450) */
     uac_stream(1);
     uac.flowing = 1;
     run(1000, 0, 1, 1);
@@ -764,7 +775,7 @@ static void test_ring48(void)
     mean = (double)sum / npk;
     snprintf(s, sizeof s, "48 kHz, I2S %.0f Hz (slow): mean %.4f, adj up %u down %u, no glitch", FS_DEV, mean,
              uac.adj_up, uac.adj_down);
-    check(s, mean < 48.0 && mean > 47.95 && uac.adj_down > uac.adj_up && bad48 == 0 &&
+    check(s, mean > 47.95 && mean < 48.05 && bad48 == 0 &&
                  uac.underruns + uac.overruns == base_p);
     fs_dev = 44117.6;
 

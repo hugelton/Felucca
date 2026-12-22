@@ -326,6 +326,8 @@ if [ -f build/gen/felucca_tables.h ]; then
     run "USB/TRS clock, bend, sustain, ownership and panic recovery" "$OUT/midi_control_test"
     $CC -O1 -w -Ibuild/gen -Ifirmware/src -o "$OUT/issues_344_345_test" tests/issues_344_345_test.c -lm
     run "#344 USER save NO ROOM; #345 external-clock tempo gate/EMA" "$OUT/issues_344_345_test"
+    $CC -O1 -w -Ibuild/gen -Ifirmware/src -o "$OUT/issue_357_test" tests/issue_357_test.c -lm
+    run "#357 a project keeps its User Bank sound's name" "$OUT/issue_357_test"
     $CC -O1 -w -DTIMER5_SYNTH_TEST=1 -Ibuild/gen -Ifirmware/src -o "$OUT/timer5_cc_clock_test" tests/timer5_midi_test.c -lm
     run "TRS clock and four sequencers under saturated learned CCs (full upstream map)" "$OUT/timer5_cc_clock_test"
     $CC -O1 -w -DFELUCCA_FM4=1 -Ibuild/gen -Ifirmware/src -o "$OUT/digital_test" tests/digital_test.c -lm

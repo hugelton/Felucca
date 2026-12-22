@@ -128,6 +128,8 @@ typedef struct {
     motion_store_t motion;
     uint8_t fm6[NTRK][FM6_PACKED];             /* each track's FM6 patch, packed (eng_fm6.c) */
     uint8_t mch[NTRK];                         /* 1.5.5: MIDI IN TRACK's channels, as song.mch (PROJ_MIDI_OFF) */
+    uint8_t user[NTRK], utag[NTRK];            /* the User Bank slot + 1 each track's sound came from (0 none) and
+                                                * that sound's tag (PROJ_FM6_OFF) */
     char name[PROJ_NAME_LEN];                  /* the project's name: upper-case ASCII 32..126, 0-padded; "" = none */
     uint32_t sum;
 } project_t;
@@ -165,6 +167,10 @@ _Static_assert(sizeof(project_v5_t) == 3352u && sizeof(project_v6_t) == 3388u, "
  * channels make, else CH1-4), which is all a firmware before 1.5.5 reads (these bytes it never did): a TRACK project plays
  * there as that block. Every project before has them 0: channels 1..4, MIDI IN as its G_ROUTE says */
 #define PROJ_MIDI_OFF (PROJ_FM6_OFF - 3u)
+/* 1.8.6 (#357): the User Bank sound of each track: 8 bytes, four slots + 1 (0 none), then four tags of the sounds
+ * (proj_user_tag: a slot saved over since names nothing). No 8 spare bytes are left, so they ride in bit 7 of the first
+ * 64 patch bytes at PROJ_FM6_OFF, bit j of byte i in byte 8i + j (a patch byte is 0..127): every project before has
+ * those bits 0, and firmware before 1.8.6 masks them off */
 typedef union { uint32_t align; uint8_t raw[PROJ_STORE_SIZE]; } project_store_t;
 _Static_assert(G_COUNT == 27u, "FUN7 globals retain original IDs");
 _Static_assert(sizeof(project_store_t) == 3840u && PROJ_STORE_V7 == sizeof(project_v6_t), "FUN10 / FUN7 sizes");
@@ -225,6 +231,28 @@ static uint32_t proj_hash(const void *p, uint32_t n)   /* FNV-1a over n bytes */
     return s;
 }
 static uint32_t proj_sum(const project_t *p) { return proj_hash(p, sizeof *p - 4u); }
+#ifdef FELUCCA_UPRESET                          /* (host tests without upreset.c: no User Bank) */
+/* User Bank slot k's sound: a byte of its engine and values (not its name: a rename keeps it) */
+static uint8_t proj_user_tag(uint32_t k)
+{
+    const up_rec_t *r = up_rec(k);
+    uint32_t h = proj_hash(r->packed, r->ver >= 4u ? r->np : 2u * r->np);
+    return (uint8_t)((h ^ h >> 8 ^ h >> 16 ^ h >> 24) + r->engine);
+}
+/* track k of p, on engine e: its User Bank slot + 1 if that slot still holds the sound it had, else 0 */
+static uint8_t proj_user_of(const project_t *p, uint32_t k, uint32_t e)
+{
+    uint32_t u = p->user[k], re;
+    if (!u || !up_used(u - 1u) || proj_user_tag(u - 1u) != p->utag[k])
+        return 0;
+    re = up_rec(u - 1u)->engine;
+#if !FELUCCA_FM4
+    if (re == ENGI_DIGITAL)                             /* (a DIGITAL sound loads as FM6: up_load) */
+        re = ENGI_FM6;
+#endif
+    return (uint8_t)(re == e ? u : 0u);
+}
+#endif
 static int proj_ok(const project_t *q) { return q->magic == PROJ_MAGIC && q->size == sizeof *q &&
     q->sum == proj_sum(q) && chain_valid(&q->chain) && motion_valid(&q->motion); }
 
@@ -652,6 +680,8 @@ static int proj_pack(project_store_t *out, const project_t *q)
     memcpy(b + pos, &q->motion, sizeof q->motion);
     proj_midi_pack(b, q);
     memcpy(b + PROJ_FM6_OFF, q->fm6, sizeof q->fm6);
+    for (i = 0; i < 16u * NTRK; i++)                    /* (PROJ_FM6_OFF: the User Bank sounds) */
+        b[PROJ_FM6_OFF + i] |= (uint8_t)(((i / 8u < NTRK ? q->user[i / 8u] : q->utag[i / 8u - NTRK]) >> (i % 8u) & 1u) << 7);
     {   /* the name (0-padded; stops at the first 0) */
         char n[PROJ_NAME_LEN + 1u];
         memcpy(b + PROJ_NAME_OFF, n, proj_name_get(n, (const uint8_t *)q->name));
@@ -750,8 +780,11 @@ static int proj_unpack(project_t *q, const uint8_t *b, uint32_t st)
     else if (!proj_motion_v9(&q->motion, b + pos))
         return 0;
     if (!proj_motion_ids(&q->motion, np) || !chain_valid(&q->chain) || !motion_valid(&q->motion)) return 0;
-    if (v10)
+    if (v10) {
         proj_midi_unpack(q, b);                         /* (1.5.5: 0 in every FUN10 before, FUN9..FUN7 have none) */
+        for (i = 0; i < 16u * NTRK; i++)                /* (1.8.6: 0 in every FUN10 before; proj_user_of checks) */
+            *(i / 8u < NTRK ? &q->user[i / 8u] : &q->utag[i / 8u - NTRK]) |= (uint8_t)((b[PROJ_FM6_OFF + i] >> 7) << (i % 8u));
+    }
     for (t = 0; t < NTRK; t++) {
         if (v7)
             memcpy(q->fm6[t], FM6_INIT, FM6_PACKED);
@@ -872,6 +905,12 @@ static void project_capture(project_t *p)
         for (uint32_t j = 0; j < P_COUNT; j++) p->t[i].p[j] = motion_base_value(&trk[i], j);
         p->t[i].engine = trk[i].eng_req;
         p->t[i].preset = trk[i].preset;
+#ifdef FELUCCA_UPRESET
+        if (trk[i].user && up_used(trk[i].user - 1u)) {
+            p->user[i] = trk[i].user;
+            p->utag[i] = proj_user_tag(trk[i].user - 1u);
+        }
+#endif
         memcpy(p->t[i].step, trk[i].step, sizeof trk[i].step);
         fm6_pack(fm6_patch[i], p->fm6[i]);
     }
@@ -1086,7 +1125,11 @@ static int project_restore_runtime(const project_t *input)
         const proj_trk_t *s = &p->t[k];
         uint32_t e = s->engine;                         /* (< NENGINES: proj_engines_ok) */
         t->eng_req = (uint8_t)e;
-        t->user = 0;                                    /* (no user preset slot is saved) */
+#ifdef FELUCCA_UPRESET
+        t->user = proj_user_of(p, k, e);                /* the User Bank sound's name (1.8.6) */
+#else
+        t->user = 0;
+#endif
         for (i = 0; i < P_COUNT; i++) {                 /* every value back inside its range (param_fit) */
             const param_desc_t *d = param_desc_of(e, i);
             t->p[i] = (int16_t)param_fit(d, s->p[i]);
