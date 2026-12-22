@@ -5,10 +5,10 @@ Read this before you change anything. These are the rules that broke the build o
 ## What this repo is
 
 - **Felucca** (upstream: github.com/hugelton/Felucca, 1.8.5, commit `f5b8b5d`) is replacement firmware for the M-VAVE FM-1 synth.
-- **Topo** adds a drone engine on top:
-  - `firmware/src/drone_dsp.c` / `drone_dsp.h`: the engine (`TopoDroneDSP`). Its knob fields are `detune`, `warb`, `flt`, `chor`. There are no fields called `filter_cutoff`, `warble` or `chorus_mix`.
-  - `firmware/src/audio.c`: includes `drone_dsp.c`, owns `topo_dsp` and `topo_initialized`, and mixes the drone into the output (`topo_mix_into_q15`).
-  - `firmware/src/ui_draw.c` `topo_draw_contours`: draws the contour overlay from `topo_dsp`.
+- **Topo** adds a drone engine on top, **TOPO** (`firmware/src/eng_topo.c`): a normal Felucca engine (engine 15, `ENGI_TOPO`; 14 in a build without ADPCM). Each note is a voice, so a held chord is the drone. EDIT 1: MODE (11 oscillator modes) DTN WARB CUT, which are also KNOB 1..4; EDIT 2: DRFT TONE SUB HISS. Each MODE has its own voice and TONE is that mode's character knob (ORGAN drawbars + key click, unfiltered and steady; GLASS FM ratio; SAWS twin detune; STRNG ensemble spread; CHOIR vowel OO-OH-AH-EH through three formant band-passes; BRASS how far the filter follows the envelope; NOISE band-pass resonance; OBPAD saw-tri; SUB sine-square; TRI octave; PD brightness). ORGAN, CHOIR and NOISE skip the 4-pole low-pass. The tape wow and flutter follow the song tempo (`song.g[G_BPM]`) every block. The echo is Felucca's DELAY and REVERB sends, not its own buffer. It is fixed-point like the other engines.
+  - `firmware/src/drone_dsp.c` / `drone_dsp.h` are the original float prototype, kept as a reference only: nothing compiles them.
+  - TOPO has SAMPLE's white key on the EDIT layer (`engines.c` ENGINE_ORDER); SAMPLE moved to the end, reachable with PRESETS' ENG knob. Its preset categories are in `category.c`, its favourites in `favorites.factory[11][30..31]` (`favorites.c`).
+  - The browser page "Topo drone" (a claude.ai artifact) plays the same sound for trying out settings; "Copy code" there gives values to turn into TOPO presets.
 - **Submodules** (do not edit them): `firmware/bsp` (felucca-bsp, the hardware layer incl. USB) and `firmware/engines`.
 
 ## How the firmware is built (one big file)
@@ -54,6 +54,5 @@ Felucca 1.8.5 moved `firmware/bsp` to `34a15b9` but didn't update all of its tes
 
 ## Known open risks (not yet verified on the device)
 
-- **RAM:** `TopoDroneDSP` holds a 1-second stereo echo (`TOPO_MAX_ECHO_SAMPLES` 48000 × 2 × int16 ≈ 192 KB). If the `firmware` job fails at link time with a RAM/section overflow, shrink `TOPO_MAX_ECHO_SAMPLES`.
-- **CPU:** the drone renders in float every audio block on top of Felucca's mix. If audio drops out on the device, that's the first place to look (Felucca's own engines use fixed-point; see the CPU figures in BUILDING.md).
-- `audio.c` uses `topo_mix_gain = 0.45f`, and the drone starts at `song.g[G_BPM]` (Felucca keeps the tempo there; `song_t` has no `bpm` field).
+- **CPU:** TOPO costs about what ANALOG costs on the host build. Its per-sample cost on the FM-1 itself is not measured yet; if audio drops out with many TOPO voices, look at `topo_render` first.
+- Felucca keeps the tempo in `song.g[G_BPM]` (`song_t` has no `bpm` field).

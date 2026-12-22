@@ -81,6 +81,7 @@ static const char *const N_ENGNAME[] = {"ANALOG", FELUCCA_FM4 ? "DIGITAL" : "-",
 #if FELUCCA_ADPCM
                                              "ADPCM",
 #endif
+                                             "TOPO",          /* (Topo: ENGI_TOPO, last) */
 };
 
 static const char *const N_SLOT[] = {"A", "B", "C", "D", 0};   /* G_SLOT 1..4 (F_INT: the names split its range) */

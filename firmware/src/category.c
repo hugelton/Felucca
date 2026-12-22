@@ -34,9 +34,15 @@ static const char *const PRESET_CAT[16] = {
     "DDDD",                      /* 10 DRUM: DRUM KIT; 1.5.6: DEEP KIT, TIGHT KIT, PERC KIT */
     "FFFF",                      /* 11 NOISE: WIND, RAIN, ARCADE, METAL */
     "KUBLPUKU",                  /* 12 FM6: TINE EP, BELL, FM BASS, BRASS, PAD, MARIMBA, ORGAN, PLUCK */
+#if FELUCCA_SLICE
     "DD",                        /* 13 SLICE: CHOP, STUTTER */
+#endif
+#if FELUCCA_ADPCM
     "LLBBKKPD",                  /* 14 ADPCM: SQUARE LEAD, PULSE LEAD, SAW BASS, SUB BASS, SOFT SINE, ORGAN, ECHO PAD,
                                   * NOISE HAT */
+#endif
+    "PPPPKPLPPFB",               /* ENGI_TOPO (Topo: 15, last; 14 without ADPCM): TAPE PD, GLASS, DARK SAWS, STRINGS, ORGAN,
+                                  * CHOIR, BRASS, OB PAD, SOFT TRI, NOISE WASH, LOW ANCHOR */
 };
 static uint32_t preset_cat(uint32_t e, uint32_t k)    /* factory preset k of engine e */
 {

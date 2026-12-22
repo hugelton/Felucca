@@ -1,0 +1,1214 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 1c01b63..1d252c3 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -5,10 +5,10 @@ Read this before you change anything. These are the rules that broke the build o
+ ## What this repo is
+ 
+ - **Felucca** (upstream: github.com/hugelton/Felucca, 1.8.5, commit `f5b8b5d`) is replacement firmware for the M-VAVE FM-1 synth.
+-- **Topo** adds a drone engine on top:
+-  - `firmware/src/drone_dsp.c` / `drone_dsp.h`: the engine (`TopoDroneDSP`). Its knob fields are `detune`, `warb`, `flt`, `chor`. There are no fields called `filter_cutoff`, `warble` or `chorus_mix`.
+-  - `firmware/src/audio.c`: includes `drone_dsp.c`, owns `topo_dsp` and `topo_initialized`, and mixes the drone into the output (`topo_mix_into_q15`).
+-  - `firmware/src/ui_draw.c` `topo_draw_contours`: draws the contour overlay from `topo_dsp`.
++- **Topo** adds a drone engine on top, **TOPO** (`firmware/src/eng_topo.c`): a normal Felucca engine (engine 15, `ENGI_TOPO`; 14 in a build without ADPCM). Each note is a voice, so a held chord is the drone. EDIT 1: MODE (11 oscillator modes) DTN WARB CUT, which are also KNOB 1..4; EDIT 2: DRFT TONE SUB HISS. Each MODE has its own voice and TONE is that mode's character knob (ORGAN drawbars + key click, unfiltered and steady; GLASS FM ratio; SAWS twin detune; STRNG ensemble spread; CHOIR vowel OO-OH-AH-EH through three formant band-passes; BRASS how far the filter follows the envelope; NOISE band-pass resonance; OBPAD saw-tri; SUB sine-square; TRI octave; PD brightness). ORGAN, CHOIR and NOISE skip the 4-pole low-pass. The tape wow and flutter follow the song tempo (`song.g[G_BPM]`) every block. The echo is Felucca's DELAY and REVERB sends, not its own buffer. It is fixed-point like the other engines.
++  - `firmware/src/drone_dsp.c` / `drone_dsp.h` are the original float prototype, kept as a reference only: nothing compiles them.
++  - TOPO has SAMPLE's white key on the EDIT layer (`engines.c` ENGINE_ORDER); SAMPLE moved to the end, reachable with PRESETS' ENG knob. Its preset categories are in `category.c`, its favourites in `favorites.factory[11][30..31]` (`favorites.c`).
++  - The browser page "Topo drone" (a claude.ai artifact) plays the same sound for trying out settings; "Copy code" there gives values to turn into TOPO presets.
+ - **Submodules** (do not edit them): `firmware/bsp` (felucca-bsp, the hardware layer incl. USB) and `firmware/engines`.
+ 
+ ## How the firmware is built (one big file)
+@@ -54,6 +54,5 @@ Felucca 1.8.5 moved `firmware/bsp` to `34a15b9` but didn't update all of its tes
+ 
+ ## Known open risks (not yet verified on the device)
+ 
+-- **RAM:** `TopoDroneDSP` holds a 1-second stereo echo (`TOPO_MAX_ECHO_SAMPLES` 48000 × 2 × int16 ≈ 192 KB). If the `firmware` job fails at link time with a RAM/section overflow, shrink `TOPO_MAX_ECHO_SAMPLES`.
+-- **CPU:** the drone renders in float every audio block on top of Felucca's mix. If audio drops out on the device, that's the first place to look (Felucca's own engines use fixed-point; see the CPU figures in BUILDING.md).
+-- `audio.c` uses `topo_mix_gain = 0.45f`, and the drone starts at `song.g[G_BPM]` (Felucca keeps the tempo there; `song_t` has no `bpm` field).
++- **CPU:** TOPO costs about what ANALOG costs on the host build. Its per-sample cost on the FM-1 itself is not measured yet; if audio drops out with many TOPO voices, look at `topo_render` first.
++- Felucca keeps the tempo in `song.g[G_BPM]` (`song_t` has no `bpm` field).
+diff --git a/firmware/src/audio.c b/firmware/src/audio.c
+index 51b1e95..8ed3ecf 100644
+--- a/firmware/src/audio.c
++++ b/firmware/src/audio.c
+@@ -12,20 +12,6 @@
+ 
+ static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
+ 
+-/* TOPO: the drone engine and its state, here with the audio that runs it (ui_draw.c reads them; felucca.c includes
+- * this before the UI files). Kept in audio.c so the host tests that include audio.c build it too. */
+-#include "drone_dsp.c"
+-static TopoDroneDSP topo_dsp;
+-static int topo_initialized = 0;
+-
+-/* TOPO scratch buffers (split float L/R for topo_dsp_process_block) */
+-#ifndef TOPO_MAX_CTL_FRAMES
+-#define TOPO_MAX_CTL_FRAMES 256u
+-#endif
+-static float topo_buf_l[TOPO_MAX_CTL_FRAMES];
+-static float topo_buf_r[TOPO_MAX_CTL_FRAMES];
+-static float topo_mix_gain = 0.45f; /* adjust to taste against Felucca's mix_block */
+-
+ /* diagnostics, kept across resets and UBOOT entry: read with `fm1t memr` */
+ #define DBG_MAGIC 0x44424731u                       /* "DBG1" */
+ struct felucca_dbg {
+@@ -52,36 +38,10 @@ static __attribute__((noinline)) void uac_tap_q15(int32_t *out, uint32_t n)
+ }
+ #endif
+ 
+-static void topo_mix_into_q15(int32_t *out, uint32_t n)
+-{
+-    uint32_t i;
+-    uint32_t frames = n;
+-    if (!topo_initialized)
+-        return;
+-    if (frames > TOPO_MAX_CTL_FRAMES)
+-        frames = TOPO_MAX_CTL_FRAMES;
+-
+-    topo_dsp_process_block(&topo_dsp, topo_buf_l, topo_buf_r, (int)frames);
+-
+-    for (i = 0; i < frames; i++) {
+-        int32_t l_q15 = (int32_t)(topo_buf_l[i] * 32767.0f * topo_mix_gain);
+-        int32_t r_q15 = (int32_t)(topo_buf_r[i] * 32767.0f * topo_mix_gain);
+-        int32_t sum_l = out[2u * i] + l_q15;
+-        int32_t sum_r = out[2u * i + 1u] + r_q15;
+-        if (sum_l >  32767) sum_l =  32767;
+-        if (sum_l < -32768) sum_l = -32768;
+-        if (sum_r >  32767) sum_r =  32767;
+-        if (sum_r < -32768) sum_r = -32768;
+-        out[2u * i] = sum_l;
+-        out[2u * i + 1u] = sum_r;
+-    }
+-}
+-
+ static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 -> 24 bit */
+ {
+     uint32_t i;
+     mix_block(out, n);
+-    topo_mix_into_q15(out, n);
+ #if FELUCCA_UAC
+     if (uac.feed)                                       /* the USB audio input: the same master output */
+         uac_tap_q15(out, n);
+@@ -201,12 +161,5 @@ static void audio_init(void)                   /* codec and ALNK0 bring-up (fm1_
+     uint32_t i;
+     for (i = 0; i < 2u * HALF_WORDS; i++)
+         abuf[i] = 0;
+-
+-    if (!topo_initialized) {
+-        float initial_bpm = (song.g[G_BPM] > 30) ? (float)song.g[G_BPM] : 90.0f;   /* (song_t keeps the tempo in g[G_BPM]) */
+-        topo_dsp_init(&topo_dsp, (float)FS, initial_bpm);
+-        topo_initialized = 1;
+-    }
+-
+     fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
+-}
+\ No newline at end of file
++}
+diff --git a/firmware/src/category.c b/firmware/src/category.c
+index b835dec..a32a082 100644
+--- a/firmware/src/category.c
++++ b/firmware/src/category.c
+@@ -34,9 +34,15 @@ static const char *const PRESET_CAT[16] = {
+     "DDDD",                      /* 10 DRUM: DRUM KIT; 1.5.6: DEEP KIT, TIGHT KIT, PERC KIT */
+     "FFFF",                      /* 11 NOISE: WIND, RAIN, ARCADE, METAL */
+     "KUBLPUKU",                  /* 12 FM6: TINE EP, BELL, FM BASS, BRASS, PAD, MARIMBA, ORGAN, PLUCK */
++#if FELUCCA_SLICE
+     "DD",                        /* 13 SLICE: CHOP, STUTTER */
++#endif
++#if FELUCCA_ADPCM
+     "LLBBKKPD",                  /* 14 ADPCM: SQUARE LEAD, PULSE LEAD, SAW BASS, SUB BASS, SOFT SINE, ORGAN, ECHO PAD,
+                                   * NOISE HAT */
++#endif
++    "PPPPKPLPPFB",               /* ENGI_TOPO (Topo: 15, last; 14 without ADPCM): TAPE PD, GLASS, DARK SAWS, STRINGS, ORGAN,
++                                  * CHOIR, BRASS, OB PAD, SOFT TRI, NOISE WASH, LOW ANCHOR */
+ };
+ static uint32_t preset_cat(uint32_t e, uint32_t k)    /* factory preset k of engine e */
+ {
+diff --git a/firmware/src/core.h b/firmware/src/core.h
+index 2c1b980..d1d4200 100644
+--- a/firmware/src/core.h
++++ b/firmware/src/core.h
+@@ -35,9 +35,10 @@
+ #if FELUCCA_ADPCM && !FELUCCA_SLICE
+ #error "FELUCCA_ADPCM needs FELUCCA_SLICE (ADPCM is engine 14, after SLICE)"
+ #endif
+-#define NENGINES (13 + FELUCCA_SLICE + FELUCCA_ADPCM)   /* SLICE (13), then ADPCM (14): the other engines keep their
+-                                                         * numbers */
++#define NENGINES (14 + FELUCCA_SLICE + FELUCCA_ADPCM)   /* SLICE (13), then ADPCM (14), then Topo's TOPO (15, last):
++                                                         * the other engines keep their numbers */
+ #define ENGI_ADPCM 14u
++#define ENGI_TOPO (NENGINES - 1u)   /* Topo: its drone engine, after every Felucca engine */
+ #define ENGI_DIGITAL 1u          /* reserved without FELUCCA_FM4: never selectable (eng_ok), its sounds load as FM6 */
+ #define NENG_SHOWN (NENGINES - !FELUCCA_FM4)   /* the engines one can pick: PRESETS, the EDIT layer, the editor,
+                                                 * in the display order of engines.c ENGINE_ORDER */
+diff --git a/firmware/src/eng_topo.c b/firmware/src/eng_topo.c
+new file mode 100644
+index 0000000..1ebb88f
+--- /dev/null
++++ b/firmware/src/eng_topo.c
+@@ -0,0 +1,291 @@
++/* SPDX-License-Identifier: GPL-3.0-only
++ * Topo: the drone (drone_dsp.c, the browser page's sound) as a Felucca engine. Each note held or sequenced is a
++ * voice, so a chord of up to NVOICE notes is the drone; the part's ADSR, glide, LFOs, matrix, PAN, the FX sends
++ * (CHORUS, DELAY, REVERB: in place of drone_dsp.c's own 192 KB tape echo) and the presets are Felucca's.
++ * Fixed point, as the other engines, after drone_dsp.c (float):
++ *   - the tape transport, per part, once a block (topo_block): a brownian sag, a wow of half a bar and a flutter of
++ *     three per beat at the song's tempo (G_BPM, followed live), WARB deep: tape_c16, a pitch offset in 1/16 cent
++ *   - per voice: a slow drift LFO (its rate by the voice's slot, DRIFT faster), the detune spread across the slots
++ *     (DTN, up to +-35 cents), the oscillators of MODE, a 4-pole low-pass (CUT: 120 Hz .. 7.7 kHz, drone_dsp.c's ran
++ *     to 1.3 kHz only; swept by the drift), a little hiss
++ * EDIT 1 (TOPO): MODE DTN WARB CUT; EDIT 2 (TAPE): DRFT TONE SUB HISS. KNOB 1..4: MODE DTN WARB CUT.
++ * Each MODE has a sound of its own (topo_render): ORGAN drawbars and a key click, steady and unfiltered; GLASS an
++ * FM bell; STRNG three spread saws (a string machine); CHOIR a voice through three vowel formants; BRASS a filter
++ * that opens with the swell; NOISE wind through a resonant band-pass. TONE is each MODE's own character control. */
++
++static const char *const N_TOPO_MODE[] = {"PD", "ORGAN", "TRI", "GLASS", "SAWS", "NOISE",
++                                          "BRASS", "OBPAD", "STRNG", "CHOIR", "SUB"};
++enum { TM_PD, TM_ORGAN, TM_TRI, TM_GLASS, TM_SAWS, TM_NOISE, TM_BRASS, TM_OBPAD, TM_STRNG, TM_CHOIR, TM_SUB };
++
++typedef struct {                 /* per part, once per block (topo_block) */
++    uint32_t wow, flut;          /* tape wow and flutter phases */
++    int32_t brown;               /* the brownian sag, Q15 */
++    int32_t rng;                 /* noise32 state */
++    int32_t tape_c16;            /* this block's tape pitch offset, 1/16 cent */
++    int32_t warb;                /* WARB, Q15 */
++} topo_part_t;
++static topo_part_t topo_p[NPART];
++
++static uint32_t topo_part(const track_t *t) { return (uint32_t)(t - trk) % NPART; }
++
++/* the tape: drone_dsp.c's per-sample brownian walk, wow (bar / 8 Hz) and flutter (3 per beat), once a block of CTL */
++static void topo_block(track_t *t)
++{
++    topo_part_t *T = &topo_p[topo_part(t)];
++    int32_t bpm = song.g[G_BPM] >= 30 ? song.g[G_BPM] : 90, r, wow, flut;
++    uint32_t base;
++    if (!T->rng)
++        T->rng = 0x1984BEEF + (int32_t)topo_part(t);
++    T->warb = t->p[P_E2] * 258;                                  /* 0..127 -> Q15 */
++    r = (int32_t)(noise32(&T->rng) >> 17) - 16384;               /* +-16384 */
++    /* 32 samples of +-0.00035 steps and 0.99992 decay: a step of ~0.002 and 0.99744 a block (at full WARB) */
++    T->brown = clamp(((T->brown * 32684) >> 15) + (mulq15(r, T->warb) >> 8), -32767, 32767);
++    /* a block's phase step for 1 Hz: 2^32 * CTL / FS = 3116; wow = BPM / 480 Hz, flutter = BPM / 20 Hz */
++    base = (uint32_t)bpm * 3116u;
++    T->wow += (base / 480u) + (uint32_t)(((int32_t)(base / 480u) >> 8) * (T->brown >> 7) * 15 >> 8);
++    T->flut += (base / 20u) + (uint32_t)(((int32_t)(base / 20u) >> 8) * (T->brown >> 7) * 20 >> 8);
++    wow = osc_sine(T->wow);
++    flut = mulq15(osc_sine(T->flut), 18022 + mulq15(T->brown, 8192));   /* 0.55 + 0.25 brown */
++    /* (wow 16 + flutter 7.5 + brown 7) cents, x WARB, in 1/16 cent */
++    T->tape_c16 = mulq15((wow * 16 + ((flut * 15) >> 1) + T->brown * 7) >> 11, T->warb);
++}
++
++static void topo_note_on(track_t *t, voice_t *v)
++{
++    uint32_t slot = (uint32_t)(v - t->v) & 3u;
++    v->s[4] = (int32_t)(slot * 0x3AE147AEu);                   /* drift phases 0.23 apart, as drone_dsp.c */
++    v->s[5] = 0;                                                /* GLASS's modulator, STRNG's third saw, a CHOIR formant */
++    v->s[6] = t->p[P_E0] == TM_ORGAN ? 220 : 0;                 /* ORGAN: the key click, 5 ms; NOISE / CHOIR: filter state */
++    if (!v->s[7])
++        v->s[7] = 0x2468ACE + (int32_t)v->age;                  /* noise state */
++    v->ph[1] = v->ph[0] + 0x2000000u;
++}
++
++/* a one-pole low-pass of x into *s, coefficient a Q15 */
++static inline int32_t topo_lp(int32_t *s, int32_t x, int32_t a) { return *s += mulq15(x - *s, a); }
++/* a Chamberlin state-variable band-pass (f = 2 sin(pi fc / FS), q = 1 / Q, both Q15): x small (|x| < 4096), so the
++ * states stay under 2^17 and every product in 32 bits */
++static inline int32_t topo_bp(int32_t *lp, int32_t *bp, int32_t x, int32_t f, int32_t q)
++{
++    int32_t hp = x - *lp - mulq15(*bp, q);
++    *bp += mulq15(hp, f);
++    *lp += mulq15(*bp, f);
++    return *bp;
++}
++/* f of a band-pass at hz: 2 pi hz / FS, Q15 (4.67 per Hz; fine below FS / 8) */
++#define TOPO_SVF_F(hz) ((hz) * 467 / 100)
++
++/* CHOIR's vowels (TONE: OO .. OH .. AH .. EH), the first three formants in Hz, and their levels (Q15) */
++static const int16_t TOPO_VOWEL[4][3] = {{325, 700, 2530}, {450, 800, 2830}, {750, 1150, 2900}, {500, 1700, 2600}};
++
++/* MODE's own character, on TONE (0..127), each mode's: PD the saw's share; ORGAN the drawbars (mellow .. full);
++ * TRI the octave sine; GLASS the modulator's ratio (2 .. 3.5: harmonic .. bell); SAWS the twin's detune (0.65 .. 3 %);
++ * NOISE the band-pass's resonance; BRASS how far the filter follows the swell; OBPAD saw .. triangle; STRNG the
++ * ensemble's spread; CHOIR the vowel; SUB sine .. square */
++static void topo_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
++{
++    static const int32_t DRIFT_MULT[4] = {12124, 7537, 6226, 4260};   /* 0.37 0.23 0.19 0.13, Q15 */
++    static const int32_t SPREAD[4] = {-32767, -11469, 13107, 32767};   /* -1 -0.35 0.4 1 */
++    const int16_t *p = t->p;
++    const topo_part_t *T = &topo_p[topo_part(t)];
++    uint32_t slot = (uint32_t)(v - t->v) & 3u, mode = (uint32_t)p[P_E0] % 11u, i;
++    int32_t bpm = song.g[G_BPM] >= 30 ? song.g[G_BPM] : 90;
++    int32_t chor = p[P_E4] * 258, flt = p[P_E3] * 258, warb = T->warb;
++    int32_t tone = p[P_E5] * 258, sub = p[P_E6] * 258, hiss = p[P_E7] * 4;
++    int32_t dv, c16, cut, a, boost = 0, w16, ix, fq = 0, qq = 0, fv[3] = {0, 0, 0};
++    uint32_t inc, inc2, incs, incm, rate, ph0 = v->ph[0], ph1 = v->ph[1], ph2 = v->ph[2], ph3 = (uint32_t)v->s[5];
++    int32_t s0 = v->s[0], s1 = v->s[1], s2 = v->s[2], s3 = v->s[3], b1 = v->s[6], nst = v->s[7], s5 = v->s[5];
++    uint32_t r1 = 0, r2 = 0, filt = mode != TM_ORGAN && mode != TM_CHOIR && mode != TM_NOISE;   /* the 4-pole low-pass */
++
++    /* the drift LFO, once a block: bar / 4 Hz x the slot's multiplier x (0.65 + 0.7 DRIFT) */
++    rate = (uint32_t)bpm * 3116u / 240u;                         /* bar Hz's block step (BPM / 240 Hz) */
++    rate = (uint32_t)mulq15((int32_t)(rate >> 2), DRIFT_MULT[slot]) * 4u;
++    rate = (uint32_t)mulq15((int32_t)(rate >> 2), 21299 + mulq15(chor, 22938)) * 4u;
++    v->s[4] = (int32_t)((uint32_t)v->s[4] + (rate > 47u ? rate : 47u));   /* at least 0.015 Hz */
++    dv = osc_sine((uint32_t)v->s[4]);                            /* Q15 */
++
++    /* pitch: the tape, the drift (3.5 cents x WARB) and the spread (DTN, 35 cents), on the note's pitch; ORGAN steady
++     * (a quarter of the tape, no drift) */
++    c16 = (mode == TM_ORGAN ? T->tape_c16 >> 2 : T->tape_c16 + (mulq15(dv, warb) * 56 >> 15))
++        + (mulq15(SPREAD[slot], p[P_E1] * 258) * 560 >> 15);
++    inc = cents_inc(m->pitch16, c16 >> 4, m->fine + (((c16 & 15) * 2367) >> 4) / 100);
++    if (mode == TM_SAWS)                                         /* the twin: +0.65 .. +3 % (TONE: the beating) */
++        inc2 = inc + (inc >> 8) * (uint32_t)(166 + (tone * 600 >> 15)) / 100u;
++    else if (mode == TM_STRNG)                                   /* the ensemble: two more saws, +- 4 .. 22 cents */
++        inc2 = inc + (inc >> 12) * (uint32_t)(10 + (tone * 45 >> 15) + (mulq15(dv, 6)));
++    else
++        inc2 = inc + (inc >> 8) * 166u / 100u;                   /* the detuned twin, x1.0065 */
++    incs = inc >> 1;                                             /* the sub, an octave down */
++    if (mode == TM_GLASS)                                        /* the modulator: x2 .. x3.5 (TONE) */
++        incm = (inc >> 9) * (uint32_t)(1024 + (tone * 768 >> 15));
++    else if (mode == TM_STRNG)
++        incm = inc - (inc2 - inc);                               /* STRNG's third saw, as far below */
++    else
++        incm = inc << 1;
++
++    /* PD's warp point (0.25 + 0.2 drift of the cycle) and its two slopes, Q16 of the phase */
++    w16 = clamp(16384 + mulq15(dv, 13107), 3277, 62259);
++    if (mode == TM_PD) {
++        r1 = (32768u << 16) / (uint32_t)w16;
++        r2 = (32768u << 16) / (uint32_t)(65536 - w16);
++    }
++    ix = 26214 + mulq15(mulq15(16384 + (dv >> 1), 29491), chor);   /* GLASS: index 0.8 + 0.9 (0.5 + 0.5 drift) DRIFT */
++    if (mode == TM_GLASS)
++        ix += mulq15(tone, 19661);                               /* .. + 0.6 with the ratio: brighter as it rings */
++    if (mode == TM_BRASS)
++        boost = mulq15(16384 + (dv >> 1), 480);
++
++    /* the 4-pole low-pass, wider than drone_dsp.c's (190 .. 1340 Hz, every MODE alike dark): 120 Hz x 2^(6 CUT),
++     * 120 .. 7680 Hz (CUT 48: ~580 Hz, its default's ~630), swept +-30 % by the drift, + BRASS's bloom; each pole
++     * a = w / (1 + w), w = 2 pi f / FS (4.67 per Hz, Q15). BRASS: the cutoff follows the swell (TONE how far) */
++    {
++        int32_t e = p[P_E3] * 6 * 256 / 127, oc = e >> 8, fr = e & 255;      /* octaves above 120 Hz, Q8 */
++        int32_t f = (120 << oc) + (((120 << oc) * fr * (168 + ((88 * fr) >> 8))) >> 16);   /* 2^fr ~ 1 + .66 fr + .34 fr^2 */
++        int32_t w;
++        if (mode == TM_BRASS)                                    /* 1 - TONE (1 - env): shut at rest, CUT at the peak */
++            f = mulq15(f, 32767 - mulq15(tone, 32767 - clamp(m->envq15, 0, 32767))) + 60;
++        cut = f + mulq15(f, mulq15(dv, 9830)) + boost;
++        w = cut * 467 / 100;
++        a = clamp((w << 15) / (32768 + w), 164, 24000);   /* (w < 49000: no overflow) */
++        if (mode == TM_NOISE) {                                  /* a resonant band-pass at the cutoff, Q 1.4 .. 12 */
++            fq = clamp(TOPO_SVF_F(clamp(cut, 60, 5000)), 280, 23000);
++            qq = 23170 - mulq15(tone, 20440);
++        }
++    }
++    if (mode == TM_CHOIR) {                                      /* the vowel: TONE across OO OH AH EH, CUT shifts them */
++        int32_t pos = tone * 3, k0 = pos >> 15, fr = pos & 32767, sh = 26214 + mulq15(flt, 13107);   /* x0.8 .. x1.2 */
++        uint32_t k;
++        if (k0 > 2) { k0 = 2; fr = 32767; }
++        for (k = 0; k < 3u; k++) {
++            int32_t hz = TOPO_VOWEL[k0][k] + mulq15(TOPO_VOWEL[k0 + 1][k] - TOPO_VOWEL[k0][k], fr);
++            hz = mulq15(hz, sh) + mulq15(hz, mulq15(dv, 1311));   /* + the drift, +-4 % */
++            fv[k] = clamp(TOPO_SVF_F(hz), 300, 26000);
++        }
++    }
++
++    for (i = 0; i < n; i++) {
++        int32_t x, sq = ph2 < 0x80000000u ? 4588 : -4588;      /* the sub square, 0.14 */
++        int32_t saw = mulq15(osc_saw(ph0, inc), 11469);          /* 0.35 */
++        switch (mode) {
++        case TM_ORGAN: {                                          /* drawbars: 8' 4' 2 2/3' 2', mellow .. full */
++            int32_t h2 = 6554 + mulq15(tone, 16384), h3 = mulq15(tone, 13107), h4 = mulq15(tone, 9830);
++            x = mulq15(osc_sine(ph0) + mulq15(osc_sine(ph0 << 1), h2) + mulq15(osc_sine(ph0 * 3u), h3)
++                       + mulq15(osc_sine(ph0 << 2), h4), 18022);
++            if (b1 > 0) {                                         /* the key click */
++                x += mulq15((int32_t)(noise32(&nst) >> 17) - 16384, b1 * 40);
++                b1--;
++            }
++            x = mulq15(x, 9830 + flt);                            /* CUT: the level of the brighter bars, no filter */
++            break;
++        }
++        case TM_TRI:
++            x = mulq15(osc_tri(ph0), 24576) + mulq15(osc_sine(ph2), 11469) + mulq15(osc_sine(ph0 << 1), mulq15(tone, 9830));
++            break;
++        case TM_GLASS:
++            x = mulq15(osc_sine(ph0 + (uint32_t)(mulq15(osc_sine(ph3), ix) * 20861)), 24576);   /* ix / 2pi cycles */
++            ph3 += incm;
++            break;
++        case TM_SAWS:
++            x = mulq15(saw + mulq15(osc_saw(ph1, inc2), 11469), 45056) + sq;   /* (x1.4 of drone_dsp.c's: as loud as the rest) */
++            break;
++        case TM_NOISE: {                                          /* white noise through the resonant band-pass */
++            int32_t nz = ((int32_t)(noise32(&nst) >> 16) - 32768) >> 3;
++            x = topo_bp(&s0, &s1, nz, fq, qq);
++            x = mulq15(x, 26214 + mulq15(qq, 26214)) * 5 + mulq15(osc_sine(ph0), 3277);   /* (the louder, the less resonant) */
++            break;
++        }
++        case TM_BRASS: {
++            uint32_t pw = (uint32_t)clamp(11796 + mulq15(dv, 9175), 3932, 29491) << 17;   /* 0.36 + 0.28 drift */
++            int32_t pu = ph0 < pw ? 12452 : -12452, bl = 16384 + (dv >> 1);
++            x = mulq15(mulq15(saw, 36045) + mulq15(osc_saw(ph1, inc2), 13763) + mulq15(pu, 16384 + (bl >> 1)), 32767);   /* (x1.8) */
++            break;
++        }
++        case TM_OBPAD: {                                          /* saws .. triangles (TONE) */
++            int32_t saws = (saw + mulq15(osc_saw(ph1, inc2), 11469)) >> 1, tris = mulq15(osc_tri(ph0) + osc_tri(ph1), 9830);
++            x = saws + mulq15(tris - saws, tone) + mulq15(osc_tri(ph0 >> 1), 14746);
++            break;
++        }
++        case TM_STRNG:                                            /* three saws spread around the note, an octave sine */
++            x = mulq15(saw + mulq15(osc_saw(ph1, inc2), 11469) + mulq15(osc_saw(ph3, incm), 11469), 24576)
++                + mulq15(osc_sine(ph0 << 1), 4915);
++            ph3 += incm;
++            break;
++        case TM_CHOIR: {                                          /* a saw with breath through three formants */
++            int32_t src = ((saw >> 1) + mulq15(osc_saw(ph1, inc2), 5734) + (((int32_t)(noise32(&nst) >> 20)) - 2048)) >> 2;
++            int32_t f1 = topo_bp(&s0, &s1, src, fv[0], 3277), f2 = topo_bp(&s2, &s3, src, fv[1], 3277);
++            int32_t f3 = topo_bp(&b1, &s5, src, fv[2], 3277);
++            x = mulq15(f1, 32767) + mulq15(f2, 19661) + mulq15(f3, 6554 + (flt >> 2));
++            x = x * 4;                                            /* (as loud as the other MODEs) */
++            break;
++        }
++        case TM_SUB:                                              /* sine .. square (TONE) */
++            x = mulq15(osc_sine(ph2), 21299 - mulq15(tone, 10650)) + mulq15(sq, 21299 + mulq15(tone, 21299));
++            break;
++        default: {                                                /* PD: phase distortion + sub square + saw */
++            uint32_t p16 = ph0 >> 16, pd = p16 < (uint32_t)w16 ? (p16 * r1) >> 16 : 32768u + (((p16 - (uint32_t)w16) * r2) >> 16);
++            int32_t po = osc_sine(pd << 16), tb = clamp(tone + mulq15(dv, 4588), 0, 32767);
++            x = mulq15(32767 - tb, mulq15(po, 26870) + sq) + mulq15(tb, mulq15(saw, 24576) + (po >> 2) + mulq15(sq, 13107));
++            break;
++        }
++        }
++        if (sub)                                                  /* SUB: the octave-down sine under any MODE */
++            x += mulq15(osc_sine(ph2), mulq15(sub, 16384));
++        ph0 += inc;
++        ph1 += inc2;
++        ph2 += incs;
++        if (filt)
++            x = topo_lp(&s3, topo_lp(&s2, topo_lp(&s1, topo_lp(&s0, x, a), a), a), a);
++        if (hiss)
++            x += mulq15((int32_t)(noise32(&nst) >> 17) - 16384, mulq15(hiss, warb));
++        out[i] += voice_amp(soft_knee(x, 20000), m, i) * 2;
++    }
++    v->ph[0] = ph0;
++    v->ph[1] = ph1;
++    v->ph[2] = ph2;
++    v->s[0] = s0;
++    v->s[1] = s1;
++    v->s[2] = s2;
++    v->s[3] = s3;
++    v->s[5] = mode == TM_GLASS || mode == TM_STRNG ? (int32_t)ph3 : s5;
++    v->s[6] = b1;
++    v->s[7] = nst;
++}
++
++/* the presets: drone_dsp.c's defaults first (detune .25, warble .72, filter .38, drift .60), long swells, the delay
++ * and reverb sends as its echo was */
++static const preset_t TOPO_PRESETS[] = {
++    /* MODE DTN WARB CUT DRFT TONE SUB HISS; ATK DEC SUS REL; FENV, MONO; DIST CHORUS DELAY REVERB */
++    {"TAPE PD", {TM_PD, 32, 91, 48, 76, 30, 0, 24}, {90, 100, 127, 110}, 0, 0, FX(0, 20, 45, 60)},      /* drone_dsp.c's */
++    {"GLASS", {TM_GLASS, 30, 24, 100, 90, 104, 0, 4}, {40, 100, 110, 112}, 0, 0, FX(0, 20, 70, 85)},   /* a bell, ringing */
++    {"DARK SAWS", {TM_SAWS, 100, 60, 26, 30, 40, 70, 2}, {85, 100, 127, 105}, 0, 0, FX(12, 0, 20, 35)}, /* low, thick, slow */
++    {"STRINGS", {TM_STRNG, 40, 30, 112, 100, 100, 0, 2}, {98, 100, 127, 112}, 0, 0, FX(0, 100, 15, 85)},  /* a string machine */
++    {"ORGAN", {TM_ORGAN, 8, 12, 90, 20, 100, 0, 6}, {0, 100, 127, 22}, 0, 0, FX(4, 60, 0, 35)},        /* drawbars out, click */
++    {"CHOIR", {TM_CHOIR, 36, 50, 64, 70, 70, 0, 10}, {104, 100, 127, 116}, 0, 0, FX(0, 30, 20, 100)},  /* "ah", far away */
++    {"BRASS", {TM_BRASS, 40, 40, 104, 60, 110, 0, 4}, {60, 95, 100, 80}, 0, 0, FX(0, 15, 25, 45)},     /* swells open */
++    {"OB PAD", {TM_OBPAD, 60, 55, 70, 72, 20, 25, 12}, {85, 100, 127, 105}, 0, 0, FX(0, 55, 30, 65)},
++    {"SOFT TRI", {TM_TRI, 26, 50, 64, 60, 50, 0, 14}, {80, 100, 127, 100}, 0, 0, FX(0, 30, 40, 60)},
++    {"NOISE WASH", {TM_NOISE, 64, 100, 72, 114, 96, 0, 0}, {110, 100, 127, 120}, 0, 0, FX(0, 30, 50, 95)},   /* wind */
++    {"LOW ANCHOR", {TM_SUB, 19, 51, 40, 44, 50, 0, 8}, {70, 100, 127, 100}, 0, 1, FX(0, 0, 20, 40)},
++};
++
++static const engine_t ENG_TOPO = {
++    .name = "TOPO",
++    .page_title = {"TOPO", "TAPE"},
++    .edit = {
++        {"MODE", F_ENUM, 0, 10, 0, N_TOPO_MODE, 0},
++        {"DTN", F_PCT, 0, 127, 32, 0, 0},
++        {"WARB", F_PCT, 0, 127, 91, 0, 0},
++        {"CUT", F_PCT, 0, 127, 48, 0, 0},
++        {"DRFT", F_PCT, 0, 127, 76, 0, 0},
++        {"TONE", F_PCT, 0, 127, 30, 0, 0},
++        {"SUB", F_PCT, 0, 127, 0, 0, 0},
++        {"HISS", F_PCT, 0, 127, 24, 0, 0},
++    },
++    .presets = TOPO_PRESETS,
++    .npresets = NELEM(TOPO_PRESETS),
++    .note_on = topo_note_on,
++    .render = topo_render,
++    .block = topo_block,
++    .knob = {P_E0, P_E1, P_E2, P_E3},
++    .keep = 0x0F,                /* the filter */
++};
+diff --git a/firmware/src/engines.c b/firmware/src/engines.c
+index af4e4c6..d84041c 100644
+--- a/firmware/src/engines.c
++++ b/firmware/src/engines.c
+@@ -47,6 +47,7 @@ static uint8_t eng_mem_owner[NPART];       /* engine index + 1 whose state is in
+ #if FELUCCA_ADPCM
+ #include "eng_adpcm.c"           /* ADPCM: BRR waves and an FIR echo, its DSP ported from snes_spc (adpcm_dsp.c, LGPL-2.1+) */
+ #endif
++#include "eng_topo.c"            /* TOPO: the Topo drone (drone_dsp.c as an engine) */
+ 
+ /* the editor protocol, user presets and projects store these indices: append, never reorder */
+ static const engine_t *const ENGINES[NENGINES] = {
+@@ -73,6 +74,7 @@ static const engine_t *const ENGINES[NENGINES] = {
+ #if FELUCCA_ADPCM
+     &ENG_ADPCM,                  /* 14 (ENGI_ADPCM; FELUCCA_ADPCM=0 builds without it) */
+ #endif
++    &ENG_TOPO,                   /* 15 (ENGI_TOPO): Topo's drone */
+ };
+ 
+ /* a track's engine number as an index (the audio paths: a compare, cheaper than % NENGINES; a bad number: 0) */
+@@ -127,7 +129,9 @@ static const uint8_t ENGINE_ORDER[NENG_SHOWN] = {
+ #if FELUCCA_FM4
+     1,                           /* DIGITAL */
+ #endif
+-    2, 3, 4, 5, 6, 7, 8, 9,      /* PHASE LOFI SAMPLE VOICE TRIO WHEEL GRAIN PHYS */
++    2, 3,                        /* PHASE LOFI */
++    ENGI_TOPO,                   /* TOPO (Topo): SAMPLE's place on the EDIT layer's white keys (SAMPLE: last) */
++    5, 6, 7, 8, 9,               /* VOICE TRIO WHEEL GRAIN PHYS */
+     11,                          /* NOISE */
+ #if FELUCCA_SLICE
+     13,                          /* SLICE */
+@@ -136,6 +140,7 @@ static const uint8_t ENGINE_ORDER[NENG_SHOWN] = {
+ #if FELUCCA_ADPCM
+     14,                          /* ADPCM (1.8): last, so the EDIT layer's white keys keep the 13 above (ui_layer.c LY_ENG_KEYS) */
+ #endif
++    4,                           /* SAMPLE (Topo: last, PRESETS' ENG knob only; a KO II plays the samples) */
+ };
+ 
+ /* the engines one can pick (engine 1 only with FELUCCA_FM4), in ENGINE_ORDER: eng_ok(e), the n-th of them
+diff --git a/firmware/src/favorites.c b/firmware/src/favorites.c
+index 2986cab..8a11392 100644
+--- a/firmware/src/favorites.c
++++ b/firmware/src/favorites.c
+@@ -17,6 +17,12 @@ static uint8_t *fav_bit(uint32_t engine, uint32_t preset, uint8_t *mask)   /* th
+         *mask = (uint8_t)(1u << (preset % 8u));
+         return &favorites.factory[engine][preset / 8u];
+     }
++#ifdef ENGI_TOPO
++    if (engine == ENGI_TOPO && engine >= FAV_ENGINES && preset < 16u) {   /* Topo's TOPO: factory[11][30..31], bytes of
++        *mask = (uint8_t)(1u << (preset % 8u));                          * NOISE's row past its 4 presets */
++        return &favorites.factory[11][30u + preset / 8u];
++    }
++#endif
+ #if FELUCCA_ADPCM
+     if (engine == ENGI_ADPCM && preset < 8u) {
+         *mask = (uint8_t)(1u << preset);
+diff --git a/firmware/src/felucca.c b/firmware/src/felucca.c
+index f2efe27..c9c3472 100644
+--- a/firmware/src/felucca.c
++++ b/firmware/src/felucca.c
+@@ -24,13 +24,13 @@
+ #endif
+ #ifndef FELUCCA_UAC_AS_FIRST
+ #define FELUCCA_UAC_AS_FIRST 1   /* bsp/chip/usb.c (off there by default): the audio streaming interface first in the AC
+- * collection, as since 1.5.1 (#67: macOS) */
++                                  * collection, as since 1.5.1 (#67: macOS) */
+ #endif
+ #ifndef FELUCCA_UAC_MIDI_LAST
+ #define FELUCCA_UAC_MIDI_LAST 1  /* bsp/chip/usb.c (off there by default): the audio streaming interface right after the
+- * audio control one and MIDI last, the collection in that order (#67: macOS 13 .. 15 show
+- * no audio device while MIDI is interface 1, whatever the collection's order; MIDI stays
+- * in the collection for Linux). It replaces FELUCCA_UAC_AS_FIRST. 0: 1.5.1 .. 1.8's layout */
++                                  * audio control one and MIDI last, the collection in that order (#67: macOS 13 .. 15 show
++                                  * no audio device while MIDI is interface 1, whatever the collection's order; MIDI stays
++                                  * in the collection for Linux). It replaces FELUCCA_UAC_AS_FIRST. 0: 1.5.1 .. 1.8's layout */
+ #endif
+ #ifndef FELUCCA_UAC_TONE
+ #define FELUCCA_UAC_TONE 0       /* bench: the USB input sends test triangles instead of the music */
+@@ -43,16 +43,16 @@
+ #endif
+ #ifndef FELUCCA_CPU2
+ #define FELUCCA_CPU2 1           /* 1 (1.6.1): the second core is built in and renders some parts when MENU > SYSTEM >
+- * 2ND CORE is ON (BETA; OFF by default: one core, as 1.6; bsp/chip/fm1_cpu1.h, fx.c
+- * mix_block). 0 (FELUCCA_CPU2=0 build.py): none of it (no core 1 stack, waiting loop,
+- * buffers or menu row). (The same default: core.h) */
++                                  * 2ND CORE is ON (BETA; OFF by default: one core, as 1.6; bsp/chip/fm1_cpu1.h, fx.c
++                                  * mix_block). 0 (FELUCCA_CPU2=0 build.py): none of it (no core 1 stack, waiting loop,
++                                  * buffers or menu row). (The same default: core.h) */
+ #endif
+ #define FM1_CPU1 FELUCCA_CPU2      /* felucca-bsp chip/fm1_cpu1.h: the second core is built in (fm1_irq.h hands its
+- * faults to it); every reset holds it first either way (chip/fm1_sys.h) */
++                                    * faults to it); every reset holds it first either way (chip/fm1_sys.h) */
+ #define FM1_CPU1_FALLBACK 1        /* a misread, a fault or a late job: core 1 retired, one core until power-off (and
+- * main.c turns 2ND CORE off), not a restart: as Felucca's own second core did */
++                                    * main.c turns 2ND CORE off), not a restart: as Felucca's own second core did */
+ #define FM1_CRASH_CTX_N 1u         /* chip/fm1_irq.h: the registers of the last crash only (80 B of .noinit; four would
+- * not fit beside the project slots) */
++                                    * not fit beside the project slots) */
+ #ifndef FELUCCA_VERSION
+ #define FELUCCA_VERSION "v1.8.5" /* shown in the menu, the console and the editor; build.py --release X.Y */
+ #endif
+@@ -71,7 +71,7 @@
+ #define C1_ON() fm1_cpu1_on                  /* fx.c mix_block: a second core is answering */
+ #define C1_RUN(fn, arg) fm1_cpu1_run(fn, arg)
+ static __attribute__((noinline)) int c1_wait(void) { return fm1_cpu1_wait(); }   /* out of line: its retirement
+- * path (chip/fm1_cpu1.h fm1_cpu1_retire) stays out of the audio ISR */
++                                                 * path (chip/fm1_cpu1.h fm1_cpu1_retire) stays out of the audio ISR */
+ #define C1_WAIT() c1_wait()
+ #endif
+ #include "keytouch.h"        /* 1.8 AFTERTOUCH: the scan's hooks (MPL-2.0, from fm1-base), before fm1_input.h */
+@@ -134,4 +134,4 @@ static __attribute__((noinline)) int c1_wait(void) { return fm1_cpu1_wait(); }
+ #endif
+ #include "keytouch.c"           /* 1.8 AFTERTOUCH: the keys' pressure (MPL-2.0, from fm1-base) */
+ #include "master.c"              /* the MASTER pot (#137: read before the audio starts) */
+-#include "main.c"
+\ No newline at end of file
++#include "main.c"
+diff --git a/firmware/src/params.c b/firmware/src/params.c
+index 4d00f50..4b2795e 100644
+--- a/firmware/src/params.c
++++ b/firmware/src/params.c
+@@ -81,6 +81,7 @@ static const char *const N_ENGNAME[] = {"ANALOG", FELUCCA_FM4 ? "DIGITAL" : "-",
+ #if FELUCCA_ADPCM
+                                              "ADPCM",
+ #endif
++                                             "TOPO",          /* (Topo: ENGI_TOPO, last) */
+ };
+ 
+ static const char *const N_SLOT[] = {"A", "B", "C", "D", 0};   /* G_SLOT 1..4 (F_INT: the names split its range) */
+diff --git a/firmware/src/ui_draw.c b/firmware/src/ui_draw.c
+index 058d968..63076fc 100644
+--- a/firmware/src/ui_draw.c
++++ b/firmware/src/ui_draw.c
+@@ -1,14 +1,14 @@
+ /* SPDX-License-Identifier: GPL-3.0-only
+-- Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
++ * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ /* Felucca UI drawing: the header, the four knob cards, the footer (steps + engine / preset / page)
+-- and the frame; the panel between the cards and the footer is ui_graph.c. The layout:
+-- flat SURF cards and panels on BG,
+-- rounded corners, no rules (MENU > STYLE LINE: no SURF, 1 px rules between the areas instead: draw_gaps), colours from the theme tokens only (gfx.c T_*).
+-- Type, by role: M (15 px) what is read: values, titles, messages, every list's rows, the
+-- selected item's detail; S (12 px) what describes it: labels, units, key hints (a keycap's word), the footer, map
+-- and layer cells, graph annotations, document text; L (28 px) the one big readout of a screen. Where M cannot fit
+-- (a card value with its unit wider than the card, a dialog question or a header message too long) it is set in S;
+-- free text (names) is ellipsised at its size. */
++ * and the frame; the panel between the cards and the footer is ui_graph.c. The layout:
++ * flat SURF cards and panels on BG,
++ * rounded corners, no rules (MENU > STYLE LINE: no SURF, 1 px rules between the areas instead: draw_gaps), colours from the theme tokens only (gfx.c T_*).
++ * Type, by role: M (15 px) what is read: values, titles, messages, every list's rows, the
++ * selected item's detail; S (12 px) what describes it: labels, units, key hints (a keycap's word), the footer, map
++ * and layer cells, graph annotations, document text; L (28 px) the one big readout of a screen. Where M cannot fit
++ * (a card value with its unit wider than the card, a dialog question or a header message too long) it is set in S;
++ * free text (names) is ellipsised at its size. */
+ static void draw_menu(void);
+ static int name_on(void);                              /* NAME (ui_name.c) */
+ static uint64_t lock_held(void);                       /* parameter locks: the steps held on STEP (ui_input.c) */
+@@ -24,7 +24,7 @@ static int32_t batt_level(void)                         /* thresholds 531 / 561
+     return song.batt_raw >= 591 ? 3 : song.batt_raw >= 561 ? 2 : song.batt_raw >= 531 ? 1 : 0;
+ }
+ /* A USB host powers us; there is no separate charger status line.
+-- 4 means external power (a steady bolt inside the battery), otherwise its level. */
++ * 4 means external power (a steady bolt inside the battery), otherwise its level. */
+ static int32_t batt_shown(void)
+ {
+     if (usb.config && !usb.suspended)
+@@ -40,10 +40,10 @@ static void draw_rec_mark(int32_t x, uint16_t bg)
+ }
+ 
+ /* the battery: a 16 px Fukiai icon. The stock thresholds give 0..3 bars of 3; the font has 0..4 bars of 4:
+-- each level takes the nearest share, 0 -> battery_0 (empty), 1 (1/3) -> battery_1 (1/4), 2 (2/3) ->
+-- battery_3 (3/4), 3 (full) -> battery_4 (battery_2 is not used); USB power: battery_charging.
+-- Colours as the drawn battery had them: one bar left the accent, empty MID (its outline), else THEME; USB power
+-- (1.8): green (T_OK) */
++ * each level takes the nearest share, 0 -> battery_0 (empty), 1 (1/3) -> battery_1 (1/4), 2 (2/3) ->
++ * battery_3 (3/4), 3 (full) -> battery_4 (battery_2 is not used); USB power: battery_charging.
++ * Colours as the drawn battery had them: one bar left the accent, empty MID (its outline), else THEME; USB power
++ * (1.8): green (T_OK) */
+ static uint32_t batt_icon(int32_t lvl)
+ {
+     static const uint8_t I[5] = {ICON_X_BAT0, ICON_X_BAT1, ICON_X_BAT3, ICON_X_BAT4, ICON_X_BAT_CHG};
+@@ -57,15 +57,15 @@ static void draw_battery(int32_t bx)
+ 
+ /* ---------------------------------------------------- rolling digits --- */
+ /* A number that changes rolls its changed digits like a slot machine; only the drawing: the value, the gauge,
+-- the hot colour and the sound change at once. Up: the old digit leaves upward and the new one comes from below;
+-- down: the reverse. ROLL_FRAMES UI frames (ui.frame, ~135 ms) on an integer ease-out (ROLL_EASE: cubic, over
+-- half-way in a quarter of the time, no overshoot); the ones digit first, each place one frame later, all ending
+-- together on a frame equal to the static render. Clipped to the value strip, which alone is redrawn while it
+-- rolls (a card: rows ROLL_Y.., the header: the BPM's columns). Characters other than digits never roll.
+-- A change during a roll retargets it: it restarts from the value it was going to. Shown at once (no roll):
+-- a change within ROLL_SNAP frames of the last one (a fast turn reads better as plain numbers), another
+-- shape (length, sign, a non-digit, a name or an enum, a value set in S), another label or unit, a track /
+-- engine / palette change (ui.roll[].sig), ui.force (a page change), a card's first draw; MENU > ANIM OFF (#46). */
++ * the hot colour and the sound change at once. Up: the old digit leaves upward and the new one comes from below;
++ * down: the reverse. ROLL_FRAMES UI frames (ui.frame, ~135 ms) on an integer ease-out (ROLL_EASE: cubic, over
++ * half-way in a quarter of the time, no overshoot); the ones digit first, each place one frame later, all ending
++ * together on a frame equal to the static render. Clipped to the value strip, which alone is redrawn while it
++ * rolls (a card: rows ROLL_Y.., the header: the BPM's columns). Characters other than digits never roll.
++ * A change during a roll retargets it: it restarts from the value it was going to. Shown at once (no roll):
++ * a change within ROLL_SNAP frames of the last one (a fast turn reads better as plain numbers), another
++ * shape (length, sign, a non-digit, a name or an enum, a value set in S), another label or unit, a track /
++ * engine / palette change (ui.roll[].sig), ui.force (a page change), a card's first draw; MENU > ANIM OFF (#46). */
+ #define ROLL_FRAMES 9u
+ #define ROLL_SNAP 3u                                    /* frames (~45 ms) */
+ #define ROLL_BPM 4u                                     /* ui.roll[]: the four cards, then the header BPM */
+@@ -75,7 +75,7 @@ static const uint8_t ROLL_EASE[17] = {0, 45, 84, 118, 147, 172, 193, 210, 223, 2
+ 
+ static int roll_digit(char c) { return c >= '0' && c <= '9'; }
+ /* +1 / -1: b rolls in from a (same length, digits where a has digits, the rest equal and one of + - .),
+-- the sign of b - a; 0: b is shown at once */
++ * the sign of b - a; 0: b is shown at once */
+ static int roll_dir(const char *a, const char *b)
+ {
+     uint32_t i;
+@@ -104,8 +104,8 @@ static void roll_note(uint32_t k, const char *a, const char *b, int snap)
+     ui.roll[k].dir = (int8_t)d;
+ }
+ /* s (M) at x, y with field k's roll: each character at its pen in s (the digits are tabular and never kerned,
+-- so the old value has the same pens); a rolling digit has moved o of the strip's h rows (ROLL_EASE, one frame
+-- later per place from the right), clipped to the strip. The roll's last frame clears it: the static text. */
++ * so the old value has the same pens); a rolling digit has moved o of the strip's h rows (ROLL_EASE, one frame
++ * later per place from the right), clipped to the strip. The roll's last frame clears it: the static text. */
+ static int32_t roll_text(uint32_t k, int32_t x, int32_t y, const char *s, uint16_t fg)
+ {
+     const aafont_t *f = &AF_M;
+@@ -148,19 +148,19 @@ static int32_t roll_text(uint32_t k, int32_t x, int32_t y, const char *s, uint16
+ }
+ 
+ /* the header (y 0..24), three calm slots (1.2):
+--   left    the selected track's cushion (ink 4..20), the PROJECT slot letter of its pattern ("1 A", head_slot), the REC
+--           mark attached (filled: it is armed; outlined: another). A message centred hides the letter (its room)
+--   centre  the play state (stop, play, the song's disc), the metronome and the BPM (BPM LOCK ON: a lock right of
+--           it), the group's ink centred on x 120 (head_geo). The metronome swings on the click's beats (seq.c click_beat_now): mirrored
+--           on the bar's 2nd and 4th, the accent's on its 1st; stopped, still and MID
+--   right   the octave, or the song row while a song plays (ending at 208), and the battery (ink 216..236; its bolt
+--           says USB power: no separate USB icon)
+-- A message or a layer's label replaces the centre and the octave, centred on x 120, up to
+-- 166 px; while the BPM is being changed (a SELECT turn: bpm_t) or in the GLO layer the centre stays and the message
+-- goes right of the BPM (over the right slot). Every element's ink centred on row 12 (H_HEAD / 2; ui_test.c
+-- test_head_centres): icons by cv_icon_mid, text by its capitals' band (CAP_IN; the odd row left over above it, as
+-- everywhere): M (BPM, the song row, the octave, a message: capitals rows 6..16) from y 2, S (OCT, a key hint: rows 7..15)
+-- from y 4 */
++ *   left    the selected track's cushion (ink 4..20), the PROJECT slot letter of its pattern ("1 A", head_slot), the REC
++ *           mark attached (filled: it is armed; outlined: another). A message centred hides the letter (its room)
++ *   centre  the play state (stop, play, the song's disc), the metronome and the BPM (BPM LOCK ON: a lock right of
++ *           it), the group's ink centred on x 120 (head_geo). The metronome swings on the click's beats (seq.c click_beat_now): mirrored
++ *           on the bar's 2nd and 4th, the accent's on its 1st; stopped, still and MID
++ *   right   the octave, or the song row while a song plays (ending at 208), and the battery (ink 216..236; its bolt
++ *           says USB power: no separate USB icon)
++ * A message or a layer's label replaces the centre and the octave, centred on x 120, up to
++ * 166 px; while the BPM is being changed (a SELECT turn: bpm_t) or in the GLO layer the centre stays and the message
++ * goes right of the BPM (over the right slot). Every element's ink centred on row 12 (H_HEAD / 2; ui_test.c
++ * test_head_centres): icons by cv_icon_mid, text by its capitals' band (CAP_IN; the odd row left over above it, as
++ * everywhere): M (BPM, the song row, the octave, a message: capitals rows 6..16) from y 2, S (OCT, a key hint: rows 7..15)
++ * from y 4 */
+ #define HEAD_SY CAP_IN(S, H_HEAD)
+ #define HEAD_MY CAP_IN(M, H_HEAD)
+ #define HEAD_TRK_X 4                                   /* the track cushion's cell */
+@@ -172,13 +172,13 @@ static int32_t roll_text(uint32_t k, int32_t x, int32_t y, const char *s, uint16
+ #define HEAD_GAP 4                                     /* ink to ink: the metronome -> the BPM -> the lock */
+ #define HEAD_PLAY_GAP 6                                /* the play state -> the metronome */
+ /* the header's centre (1.5.6): the play state, the metronome and the BPM (BPM LOCK ON: its lock) as one group, its
+-- ink (gx0 .. gx1, past it) centred on x 120 (before: the BPM's alone, the rest hanging off to the left). The play
+-- state's slot (px0 .. px1) is as wide as the wider of stop and play, so the group stays put on PLAY / STOP (the
+-- narrower ink right-aligned in it, its gap to the metronome kept; a song's disc reaches a few px further left). The
+-- digits are placed by as many 0s as the BPM has digits (tabular figures: the same advance), so nothing moves while
+-- the tempo changes, only with a digit more or less (or BPM LOCK turned). bx: the pen of the BPM, b: its ink; the
+-- metronome's ink (mx0 .. mx1, past it); the BPM's rolling strip (sx0 .. sx1: between the metronome's cell, either
+-- way round, and the lock's) */
++ * ink (gx0 .. gx1, past it) centred on x 120 (before: the BPM's alone, the rest hanging off to the left). The play
++ * state's slot (px0 .. px1) is as wide as the wider of stop and play, so the group stays put on PLAY / STOP (the
++ * narrower ink right-aligned in it, its gap to the metronome kept; a song's disc reaches a few px further left). The
++ * digits are placed by as many 0s as the BPM has digits (tabular figures: the same advance), so nothing moves while
++ * the tempo changes, only with a digit more or less (or BPM LOCK turned). bx: the pen of the BPM, b: its ink; the
++ * metronome's ink (mx0 .. mx1, past it); the BPM's rolling strip (sx0 .. sx1: between the metronome's cell, either
++ * way round, and the lock's) */
+ typedef struct { int32_t bx, b[4], mx0, mx1, sx0, sx1, px0, px1, gx0, gx1; } head_geo_t;
+ static void head_geo(head_geo_t *g, const char *bpm)
+ {
+@@ -209,7 +209,7 @@ static void head_geo(head_geo_t *g, const char *bpm)
+     g->sx1 = g->bx + g->b[2] + HEAD_GAP - lb[0];
+ }
+ /* the metronome with its ink at x0 (beat: click_beat_now; the 2nd and 4th mirrored, the same ink box; the 1st the
+-- accent's). Mirrored by cv_flip: the cell's alpha drawn right to left, no second glyph */
++ * accent's). Mirrored by cv_flip: the cell's alpha drawn right to left, no second glyph */
+ static void head_metro(int32_t x0, int32_t beat)
+ {
+     int32_t ib[4], c = 16;
+@@ -259,9 +259,9 @@ static int head_is_hint(const char *s)
+     return i && s[i] == ' ' && kc_tag(s + i + 1u, &n) >= 0;
+ }
+ /* a message / a layer's label at x, or centred on x 120 (x < 0), at most maxw px with its
+-- icon (ui.c MSG_NOFILE: the accent's) and a locked layer's lock. A message in M (as the panel's titles), a key hint
+-- (a layer's label, "[SAVE] HOLD TO UNDO") in S as every keycap's word; a message M cannot hold in maxw (right of the
+-- BPM; a long name) in S, ellipsised there if it must be */
++ * icon (ui.c MSG_NOFILE: the accent's) and a locked layer's lock. A message in M (as the panel's titles), a key hint
++ * (a layer's label, "[SAVE] HOLD TO UNDO") in S as every keycap's word; a message M cannot hold in maxw (right of the
++ * BPM; a long name) in S, ellipsised there if it must be */
+ static void head_msg(int32_t x, int32_t maxw)
+ {
+     const char *m = ui.msg_t ? ui.msg : layer_head();
+@@ -283,10 +283,10 @@ static void head_msg(int32_t x, int32_t maxw)
+         cv_icon_mid(x + 6, H_HEAD / 2, 16, ICON_X_LOCK, T_THEME, T_BG);
+ }
+ /* the slot letter after the track's cushion (1.2): the PROJECT slot of the pattern the selected track plays or edits.
+-- A song playing: its section's slot for the track ("-" silent there); else the slot the working pattern came from
+-- (ui.c pat_from: the last PROJECT load or save), with a mark ("A*") once it was edited since (its steps, LEN DIV SWING
+-- GATE, QUANTIZE or automation: ui.c pat_from_sig); none at power-on, after a PHRASES pattern or the editor's restore.
+-- b: the letter (b[1] '*' or 0); 0 = none */
++ * A song playing: its section's slot for the track ("-" silent there); else the slot the working pattern came from
++ * (ui.c pat_from: the last PROJECT load or save), with a mark ("A*") once it was edited since (its steps, LEN DIV SWING
++ * GATE, QUANTIZE or automation: ui.c pat_from_sig); none at power-on, after a PHRASES pattern or the editor's restore.
++ * b: the letter (b[1] '*' or 0); 0 = none */
+ static int head_slot(char *b)
+ {
+     uint32_t k = song.sel % NTRK, s;
+@@ -372,7 +372,7 @@ static void draw_head(void)
+     metro_x = -1;
+     cv_begin(240, H_HEAD, T_BG);
+     cv_icon_mid(HEAD_TRK_X, H_HEAD / 2, 16, trk_icon(song.sel, 1), midi_lit(song.sel) ? T_TEXT : T_ACCENT, T_BG);   /* (1.5.5:
+-- a MIDI IN note into it, #208: lit) */
++                                                       * a MIDI IN note into it, #208: lit) */
+     if (slot && (centre || !msg)) {                    /* the slot letter (not under a message centred: its room) */
+         char l[2] = {sl[0], 0};
+         GFX_HOOK_ALIGN(0, 0, 0, H_HEAD, AL_V, "header text on its middle");
+@@ -386,7 +386,7 @@ static void draw_head(void)
+         int32_t ib[4], lx = g.bx + g.b[2];             /* lx: the right end of the BPM (and its lock) */
+         uint32_t id = song.playing ? (chain.running ? ICON_X_SONG : ICON_X_PLAY) : seq_counting() ? ICON_X_PLAY : ICON_X_STOP;
+         icon_ink(16, id, ib);                          /* the play state: the song's disc, play (counting in: the
+-- accent's, about to play), stop */
++                                                        * accent's, about to play), stop */
+         cv_icon_mid(g.px1 - ib[2], H_HEAD / 2, 16, id, /* (right-aligned in its slot) */
+                     song.playing ? T_THEME : seq_counting() ? T_ACCENT : T_MID, T_BG);
+         head_metro(g.mx0, beat);
+@@ -414,7 +414,7 @@ static void draw_head(void)
+     cv_blit(0, Y_HEAD);
+ }
+ /* LINE: 1 px dividers in the BG gaps between the strips, not around them: under the header, above and
+-- below the panel, and between the four columns over rows y .. y + h (the cards; the mixer's strips too) */
++ * below the panel, and between the four columns over rows y .. y + h (the cards; the mixer's strips too) */
+ #define RULE_X0 CARD_X(0)
+ #define RULE_W (CARD_X(3) + CARD_W - CARD_X(0))
+ static void lcd_rule(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+@@ -423,7 +423,7 @@ static void lcd_rule(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+     GFX_HOOK_RULE(x, y, w, h);
+ }
+ /* The gaps are filled around the rules, never over them (#181: a rule filled BG, then drawn again, flashed on every
+-- redraw). Rows y0 .. y1 - 1 across the screen; LINE: the rule on its middle row */
++ * redraw). Rows y0 .. y1 - 1 across the screen; LINE: the rule on its middle row */
+ static void gap_rows(uint32_t y0, uint32_t y1)
+ {
+     uint32_t r = (y0 + y1) / 2u;
+@@ -466,8 +466,8 @@ static void draw_frame(void)
+ #define CARD_HOOK(v, u) ((void)0)                       /* host: a card value set in S (M too wide with its unit) */
+ #endif
+ /* MOTION on the cards (#63: values that move on their own): the selected track's motion-driven parameters
+-- (motion.c motion_mask: PLAY ON and an event for the id), once per draw_columns; card_mot_next is set just
+-- before a draw_column of a track parameter (card_mot_of) and taken by it; card_mot: the cards drawn with it. */
++ * (motion.c motion_mask: PLAY ON and an event for the id), once per draw_columns; card_mot_next is set just
++ * before a draw_column of a track parameter (card_mot_of) and taken by it; card_mot: the cards drawn with it. */
+ static uint32_t card_mot_mask[(P_COUNT + 31u) / 32u];
+ static uint8_t card_mot_next, card_mot;
+ static void card_mot_of(const int16_t *vp)
+@@ -477,9 +477,9 @@ static void card_mot_of(const int16_t *vp)
+ }
+ 
+ /* #251, MENU > LARGE: a tall card sets its value in one face over everything its knob can show (L where every value
+-- fits L, else M, else S), so turning it never changes the value's size. card_span (what the knob shows: fn's text
+-- of each value lo..hi) is set just before a draw_column (card_span_of / card_span_by) and taken by it; none: the
+-- value's own face. The face is worked out when what the card is of changes (span_face's key), not every frame. */
++ * fits L, else M, else S), so turning it never changes the value's size. card_span (what the knob shows: fn's text
++ * of each value lo..hi) is set just before a draw_column (card_span_of / card_span_by) and taken by it; none: the
++ * value's own face. The face is worked out when what the card is of changes (span_face's key), not every frame. */
+ typedef struct card_span {
+     void (*fn)(const struct card_span *sp, int32_t v, char *val);   /* value v as the card shows it (val: 16) */
+     const void *p;                                       /* fn's: a param_desc_t, a name list .. */
+@@ -521,7 +521,7 @@ static void card_span_of(const param_desc_t *d)          /* a parameter: its who
+     card_span_by(span_param, d, d->min, d->max, (int32_t)d->fmt);
+ }
+ /* the face of a tall card's value s (0 L, 1 M, 2 S): L where the sparse L face has its glyphs and it fits with 3 px
+-- either side, M where it fits with 2 (52 px: "THUMB"), else S (cut by cv_text_fit when even S is too wide) */
++ * either side, M where it fits with 2 (52 px: "THUMB"), else S (cut by cv_text_fit when even S is too wide) */
+ static uint32_t tall_face(const char *s)
+ {
+     return large_face_has(s) && ink_w(&AF_L, s) <= COL_W - 6 ? 0u : ink_w(&AF_M, s) <= COL_W - 4 ? 1u : 2u;
+@@ -548,14 +548,14 @@ static uint32_t span_face(uint32_t c, const card_span_t *sp, const char *label)
+ }
+ 
+ /* MENU > LARGE, a tall card (ui.c LK_TALL; 57 x LG_CARD_H): which knob it is (a "K1" pill in M, the keycap's colours,
+-- the accent while it turns, DIM when the knob does nothing here) and the icon at the right of it; the label in M
+-- centred (S when M is too wide); the value centred in L, its figures twice the height of M (M, then S, when L is too
+-- wide or the sparse L face lacks a glyph: gen_aa_font.py L_CHARS; #251: for any value the knob shows, sp: one face
+-- for all of them, span_face); the unit (S) centred under it; the gauge. The value snaps (no rolling digits). MONO,
+-- the knob just turned: the label inverted as on the small cards. */
++ * the accent while it turns, DIM when the knob does nothing here) and the icon at the right of it; the label in M
++ * centred (S when M is too wide); the value centred in L, its figures twice the height of M (M, then S, when L is too
++ * wide or the sparse L face lacks a glyph: gen_aa_font.py L_CHARS; #251: for any value the knob shows, sp: one face
++ * for all of them, span_face); the unit (S) centred under it; the gauge. The value snaps (no rolling digits). MONO,
++ * the knob just turned: the label inverted as on the small cards. */
+ #ifndef LARGE_HOOK
+ #define LARGE_HOOK(s, why) ((void)0)                    /* host: a tall card's value and its face (0 L, 1 M: a glyph not
+-- in L, 2 M: L too wide, 3 S) */
++                                                         * in L, 2 M: L too wide, 3 S) */
+ #endif
+ #define LG_MY 4                                         /* the K pill: rows 4..21 */
+ #define LG_MH 18
+@@ -639,13 +639,13 @@ static void draw_column_tall(uint32_t c, const char *label, const char *val, con
+ }
+ 
+ /* one card = one knob: [icon] LABEL / value unit / gauge on a SURF card, redrawn only when it changed.
+-- The value is M, or S when M is too wide (engine names, long ENUMs); the unit S after it. The gauge is
+-- a 3 px rounded bar: BG track, THEME fill. The knob just turned (hot): icon, label, value and gauge in
+-- the accent. ratio: 0..1000 for the gauge, -1 = no gauge. icon: ICON_* (icons.c), ICON_AUTO = by label;
+-- a label too long to share the card with its icon goes without it. A parameter MOTION drives (card_mot_next):
+-- the motion icon in place of its own, in the theme colour; a long label moves it left, up to the card's edge;
+-- a label with no room for it at all (or FELUCCA_ICONS=0): the label in the theme colour.
+-- vc: the value's colour (T_THEME, T_DIM inactive, T_ACCENT the knob just turned) */
++ * The value is M, or S when M is too wide (engine names, long ENUMs); the unit S after it. The gauge is
++ * a 3 px rounded bar: BG track, THEME fill. The knob just turned (hot): icon, label, value and gauge in
++ * the accent. ratio: 0..1000 for the gauge, -1 = no gauge. icon: ICON_* (icons.c), ICON_AUTO = by label;
++ * a label too long to share the card with its icon goes without it. A parameter MOTION drives (card_mot_next):
++ * the motion icon in place of its own, in the theme colour; a long label moves it left, up to the card's edge;
++ * a label with no room for it at all (or FELUCCA_ICONS=0): the label in the theme colour.
++ * vc: the value's colour (T_THEME, T_DIM inactive, T_ACCENT the knob just turned) */
+ static void draw_column(uint32_t c, const char *label, const char *val, const char *unit, uint16_t vc,
+                         int32_t ratio, uint32_t icon)
+ {
+@@ -679,7 +679,7 @@ static void draw_column(uint32_t c, const char *label, const char *val, const ch
+     key[n + 2] = (char)('A' + ((vc >> 8) & 15u));
+     key[n + 3] = (char)('A' + (vc >> 12));
+     key[n + 4] = (char)(' ' + (ratio < 0 ? 0 : 1 + ratio * (COL_W - 10) / 1000));   /* the gauge's own pixel (as
+-- drawn: gw; ratio / 20 missed a pixel inside a step, #63 soak) */
++                                                        * drawn: gw; ratio / 20 missed a pixel inside a step, #63 soak) */
+     key[n + 5] = (char)(icon == ICON_NONE ? '~' : '!' + icon % 90u);
+     key[n + 6] = (char)('0' + hot + 2 * mot + 4 * (int)kind);
+     key[n + 7] = 0;
+@@ -723,7 +723,7 @@ static void draw_column(uint32_t c, const char *label, const char *val, const ch
+     if (label[0] || val[0]) {
+         if (!strip && label[0]) {
+             /* MENU > LARGE on a list / graph page or a layer (LK_LABEL): the label in M where it fits the card (its
+-- capitals rows 5..15, the icon on them when it fits too), else in S as without LARGE */
++             * capitals rows 5..15, the icon on them when it fits too), else in S as without LARGE */
+             const aafont_t *lf = kind == LK_LABEL && 5 + text_w(&AF_M, label) <= COL_W - 2 ? &AF_M : &AF_S;
+             int32_t lw = text_w(lf, label), ix = 5, ly = lf == &AF_M ? 1 : 3;
+             int32_t cy = ly + (lf == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y), chh = lf == &AF_M ? AF_M_CAP_H : AF_S_CAP_H;
+@@ -788,7 +788,7 @@ static void foot_hint(char *a, char *b)
+ }
+ 
+ /* SAVE > USER / PROJECT: EDIT renames the selected slot (ui_name.c); SEQ > AUTOMATION: EDIT deletes the row's
+-- record (ui_events.c); 0 = not such a page, 1 an empty slot (PLAY, QUANTIZE, + ADD), 2 used */
++ * record (ui_events.c); 0 = not such a page, 1 an empty slot (PLAY, QUANTIZE, + ADD), 2 used */
+ static uint32_t foot_rename(void)
+ {
+     uint32_t g = ui.home ? GR_NONE : cur_page()->graph;
+@@ -805,8 +805,8 @@ static uint32_t foot_rename(void)
+ }
+ 
+ /* the sound's name on the track: a user preset or the engine's preset (b holds 16). FM6 (#309): on a bank slot
+-- (B1..B32) the name of the bank voice it plays; on OWN the patch's own name when it is not the name of the factory
+-- patch of the track's preset (an edited factory patch keeps the preset's name) */
++ * (B1..B32) the name of the bank voice it plays; on OWN the patch's own name when it is not the name of the factory
++ * patch of the track's preset (an edited factory patch keeps the preset's name) */
+ static void sound_name(const track_t *t, char *b)
+ {
+     const engine_t *e = ENGINES[t->eng_req % NENGINES];
+@@ -870,7 +870,7 @@ static void draw_foot(void)
+     if (grid_on())
+         sig += 0x51EDu + (uint32_t)black_held(GK_ACC) * 977u;
+     help = ui.help_t && !ui.ml.on ? help_page() : 0;   /* 1.5, HELP ON: the page's hint for ~2 s after it was entered
+-- (not while MIDI LEARN shows its line) */
++                                                       * (not while MIDI LEARN shows its line) */
+     if (help)
+         sig = str_hash(sig + 0x4E1Bu, help);
+     if (ui.ml.on && !act_cols()) {                        /* MIDI LEARN (midi_learn.c): what is picked, its CC */
+@@ -935,7 +935,7 @@ static void draw_foot(void)
+         }
+     }
+     {   /* row 2: engine icon + name, sound, page title at the right with its icon before it (MIXER, PHRASES, SONG,
+-- AUTOMATION); icons: their ink on the names' capitals */
++         * AUTOMATION); icons: their ink on the names' capitals */
+         uint32_t pi = ui.home ? ICON_NONE : page_icon(pg), ei = FELUCCA_ICONS ? engine_icon(ename) : ICON_NONE;
+         int32_t r = 232, tx, ex, need = text_w(&AF_S, pn), ew = text_w(&AF_S, ename);
+         ex = 8 + (FELUCCA_ICONS ? 12 + 5 : 0) + (ew < 80 ? ew : 80);   /* (where the engine's name ends) */
+@@ -1082,7 +1082,7 @@ static void draw_columns(void)
+             const step_t *cs = &t->step[step % NSTEP];
+             uint32_t sk = ev_skind(id), sv = (uint32_t)(k == EVK_ADD ? ev_sadd(sk) : ev_sval(cs, sk));
+             int plays = sk == EVK_CHANCE || (cs->time == ST_NOTE && (cs->n || cs->hit));   /* (RATCH does nothing on a
+-- REST, a TIE, empty: DIM) */
++                                                                                            * REST, a TIE, empty: DIM) */
+             const char *u = "";
+             if (sk == EVK_CHANCE) {                    /* (1.5.5: a condition, "1:4") */
+                 u = ev_chance_fmt(val, (int32_t)sv);
+@@ -1213,7 +1213,7 @@ static void draw_columns(void)
+         return;
+     }
+     if (detail_on()) {                                  /* DETAIL (1.5.1, #199): the cursor step's CHANCE RATCH NUDGE VEL;
+-- DIM where they do not play (ui_input.c sd_turn) */
++                                                         * DIM where they do not play (ui_input.c sd_turn) */
+         static const char *const SD_LABEL[4] = {"CHANCE", "RATCH", "NUDGE", "VEL"};
+         const step_t *st = &seq_steps(TSEL)[ui.cursor];
+         for (c = 0; c < 4u; c++) {
+@@ -1354,20 +1354,20 @@ static void draw_columns(void)
+ 
+ 
+ /* The power-on splash (main.c fm1_main, web/emu felucca_web.c; 1.1.5): a RAISE square centred on the screen, square
+-- corners (in every style; LINE too: RAISE from the palette's SURF), in it in AF_M, the ink SPL_PAD in from the left:
+-- at the top the name and the version, the first line's capitals' top SPL_PAD down; at the bottom the maker and
+-- "with community", the last line's capitals' bottom (its baseline) SPL_PAD up from the square's bottom. Both
+-- margins are measured to the capitals (the descender of "community" hangs into the bottom one, as off a baseline).
+-- The square (176 x 176) is more than the canvas (CV_MAX, 240 x 124): it is filled straight on the screen and its
+-- two text bands drawn on it as canvases, the top one from the square's top edge, the bottom one to its bottom edge.
+-- In the saved palette (settings_init before it) */
++ * corners (in every style; LINE too: RAISE from the palette's SURF), in it in AF_M, the ink SPL_PAD in from the left:
++ * at the top the name and the version, the first line's capitals' top SPL_PAD down; at the bottom the maker and
++ * "with community", the last line's capitals' bottom (its baseline) SPL_PAD up from the square's bottom. Both
++ * margins are measured to the capitals (the descender of "community" hangs into the bottom one, as off a baseline).
++ * The square (176 x 176) is more than the canvas (CV_MAX, 240 x 124): it is filled straight on the screen and its
++ * two text bands drawn on it as canvases, the top one from the square's top edge, the bottom one to its bottom edge.
++ * In the saved palette (settings_init before it) */
+ #define SPL_SQ 176                                  /* the square (even: centred exactly) */
+ #define SPL_X0 ((240u - SPL_SQ) / 2u)               /* its top-left on the screen (x and y) */
+ #define SPL_PAD 16                                  /* the text's inset: left (its ink), top and bottom (the capitals) */
+ #define SPL_PITCH 20                                /* line to line */
+ static const char *const SPLASH_LINES[] = {"Felucca", FELUCCA_VERSION, "H\xFCgelton Instruments", "with community"};
+ /* a band of two lines, h tall, at y on the screen: the first line's top at ly; the two lines' capitals declared
+-- against al0..al1 (mode: AL_V the band centred there, AL_B the last baseline on al1) */
++ * against al0..al1 (mode: AL_V the band centred there, AL_B the last baseline on al1) */
+ static void splash_band(uint32_t y, uint32_t h, int32_t ly, const char *const *l, uint32_t mode, int32_t al0,
+                         int32_t al1, const char *tag)
+ {
+@@ -1415,8 +1415,8 @@ static void draw_uboot(void)
+ }
+ 
+ /* the count-in (seq.c, MENU > COUNT-IN; 1.1, Discussion #131): over the page until the sequencer starts. Its bar's four
+-- beats counted down, 4 3 2 1, in four cells (the beat now filled THEME, those gone dim), with 2 BARS which bar it is;
+-- PLAY stops it. Drawn again on each beat (seq.c's state; the header stays live) */
++ * beats counted down, 4 3 2 1, in four cells (the beat now filled THEME, those gone dim), with 2 BARS which bar it is;
++ * PLAY stops it. Drawn again on each beat (seq.c's state; the header stays live) */
+ #define CI_Y 88                                       /* the cells: 4 x 48 px, 8 px apart, 72 tall */
+ #define CI_H 72
+ static void draw_countin(void)
+@@ -1609,33 +1609,6 @@ static void style_apply(void)
+     }
+ }
+ 
+-/* Throttled TOPO contour overlay (~15-20 FPS): subtle elevation bands over the graph region */
+-static void topo_draw_contours(void)
+-{
+-    uint32_t gy, gh, band, bands;
+-    int32_t shift;
+-    if (!topo_initialized || ui.uboot || ui.menu || name_on() || ui.confirm || seq_counting())
+-        return;
+-    if ((ui.frame & 3u) != 0u)
+-        return;
+-    gy = graph_y();
+-    gh = graph_h();
+-    if (gh < 12u || gy + gh > Y_FOOT)
+-        return;
+-    bands = 3u + (uint32_t)(topo_dsp.flt * 4.0f);
+-    shift = (int32_t)(topo_dsp.warb * 12.0f);
+-    for (band = 0; band < bands; band++) {
+-        uint32_t y = gy + 2u + ((band * (gh - 4u)) / bands);
+-        int32_t x = 8 + (((int32_t)band * (int32_t)(topo_dsp.detune * 28.0f) + shift) % 36);
+-        uint32_t w = 24u + (uint32_t)(topo_dsp.chor * 40.0f);
+-        if (x < 4)
+-            x = 4;
+-        if ((uint32_t)x + w > 236u)
+-            w = 236u - (uint32_t)x;
+-        lcd_fill((uint32_t)x, y, w, 1u, (band & 1u) ? T_RULE : T_MID);
+-    }
+-}
+-
+ static void ui_draw_page(uint32_t counting);
+ static void ui_draw(void)
+ {
+@@ -1649,7 +1622,6 @@ static void ui_draw(void)
+     if (!scr_frame())                                   /* MENU > SCREEN OFF: dark (or waking), nothing drawn */
+         return;
+     ui_draw_page(counting);
+-    topo_draw_contours();
+     scr_shown();
+ }
+ static void ui_draw_page(uint32_t counting)
+@@ -1699,7 +1671,7 @@ static void ui_draw_page(uint32_t counting)
+         return;
+     }
+     if (!ui.home && !page_visible(ui.page)) {          /* an OP page of a track that is not DIGITAL (without
+-- FELUCCA_FM4: any track): EDIT 1 */
++                                                         * FELUCCA_FM4: any track): EDIT 1 */
+         ui.page = (uint8_t)page_first(FAM_EDIT);
+         page_entered();
+     }
+@@ -1726,4 +1698,4 @@ static void ui_draw_page(uint32_t counting)
+     felucca_dbg.stage = 6;
+     draw_foot();
+     ui.force = 0;
+-}
+\ No newline at end of file
++}
+diff --git a/firmware/src/ui_layer.c b/firmware/src/ui_layer.c
+index 21187b8..06821f6 100644
+--- a/firmware/src/ui_layer.c
++++ b/firmware/src/ui_layer.c
+@@ -15,7 +15,7 @@
+  *   SCL  SET   any key: its note name is ROOT; KNOB 1..4 ROOT SCL CHRD VOIC (LY_SCL: the SCL page's first two,
+  *              the CHORD page's two; QNT TRN stay on SCL); the LEDs show the root lit and the scale's notes breathing
+  *   EDIT SET   the white keys from F3: the engines in PRESETS order (one key each, the first LY_ENG_KEYS (13) one can
+- *              pick: engines.c eng_vis; ADPCM, last, only with PRESETS' ENG knob), the next white key INIT (LY_INIT: E5),
++ *              pick: engines.c eng_vis, Topo's TOPO in SAMPLE's place; ADPCM and SAMPLE, last, only with PRESETS' ENG knob), the next white key INIT (LY_INIT: E5),
+  *              the next CLEAN INIT (LY_CLEAN: F5, 1.5.5)
+  *              (the dialog); KNOB 1 ENG, 2 No. (the engine's sounds), 3 FAV. Sound loads as on PRESETS: the steps
+  *              stay, SAVE held undoes, the editor gets RELOAD; they apply while playing too. 1.4.1: the black keys
+@@ -75,9 +75,10 @@ static const page_t *ly_page(uint32_t l) { return l == LAYER_SCL ? &LY_SCL : l =
+ #define LY_OPEN 2u                     /* ui.ly_t0: the map opened (no tap any more) */
+ #define LY_COMBO 4u                    /* .. by a combo */
+ #define LY_DEAD 8u                     /* .. pressed where there is no layer: does nothing */
+-#define LY_ENG_KEYS ((uint32_t)(NENG_SHOWN - FELUCCA_ADPCM))   /* EDIT: white keys for the engines before ADPCM (1.8: last
+-                                        * in engines.c ENGINE_ORDER, picked with PRESETS' ENG knob), so INIT and CLEAN INIT
+-                                        * stay where they were: 13 engines from F3, INIT E5 (14 and F5 with FELUCCA_FM4) */
++#define LY_ENG_KEYS ((uint32_t)(NENG_SHOWN - FELUCCA_ADPCM - 1u))   /* EDIT: white keys for the engines before ADPCM
++                                        * (1.8) and SAMPLE (Topo: the last two in engines.c ENGINE_ORDER, picked with
++                                        * PRESETS' ENG knob; TOPO has SAMPLE's key), so INIT and CLEAN INIT stay where
++                                        * they were: 13 engines from F3, INIT E5 (14 and F5 with FELUCCA_FM4) */
+ #define LY_INIT LY_ENG_KEYS            /* .. INIT, the white key after them */
+ #define LY_CLEAN (LY_INIT + 1u)         /* .. and CLEAN INIT's, the next (1.5.5, #190: F5) */
+ typedef char ly_init_fits[LY_CLEAN < 16u ? 1 : -1];   /* (a white key: F3 .. G5) */
+diff --git a/tests/ui_test.c b/tests/ui_test.c
+index 3a61bdf..1c28428 100644
+--- a/tests/ui_test.c
++++ b/tests/ui_test.c
+@@ -145,11 +145,6 @@ static struct { uint32_t stage; } felucca_dbg;
+ #ifndef FELUCCA_VERSION
+ #define FELUCCA_VERSION "TEST"
+ #endif
+-/* Topo: the drone engine's state, which ui_draw.c topo_draw_contours reads (firmware/src/felucca.c owns it; this
+- * test does not run the drone, so it stays at zero and the contours are not drawn) */
+-#include "../firmware/src/drone_dsp.h"
+-static TopoDroneDSP topo_dsp;
+-static int topo_initialized;
+ #include "../firmware/src/gfx.c"
+ #include "../firmware/src/panel.c"
+ #include "../firmware/src/ui.c"
+@@ -4115,7 +4110,7 @@ static int test_quick_layers(void)
+     key_down(white(1)); key_up(white(1)); frame();
+     ok &= TSEL->eng_req == ENGI_FM6;                    /* (G3: FM6, second in ENGINE_ORDER) */
+     key_down(white(LY_INIT - 1u)); key_up(white(LY_INIT - 1u)); frame();
+-    ok &= TSEL->eng_req == ENGI_DRUM;                   /* (the last key: DRUM; ADPCM, after it, has none) */
++    ok &= TSEL->eng_req == ENGI_DRUM;                   /* (the last key: DRUM; ADPCM and SAMPLE, after it, have none) */
+     ok &= !memcmp(TSEL->step, before.step, sizeof before.step) && TSEL->p[P_SLEN] == before.p[P_SLEN] &&
+           TSEL->p[P_SLCR] == SL_STUT;
+     btn_up(B_EDIT); frame();
+@@ -4132,8 +4127,8 @@ static int test_quick_layers(void)
+         ok &= eng_ok(TSEL->eng_req);
+     }
+     btn_up(B_EDIT); frame();
+-    bad += check("  the first 13 engines in PRESETS order have their white keys from F3 (ADPCM, the 14th, only with ENG; never DIGITAL)",
+-                 ok && a == LY_INIT && LY_INIT == NENG_SHOWN - FELUCCA_ADPCM);
++    bad += check("  the first 13 engines in PRESETS order have their white keys from F3 (TOPO in SAMPLE's place; ADPCM, SAMPLE only with ENG; never DIGITAL)",
++                 ok && a == LY_INIT && LY_INIT == NENG_SHOWN - FELUCCA_ADPCM - 1u);   /* (- 1: SAMPLE, Topo) */
+     set_engine_of(TSEL, 0);
+     lay_combo(B_EDIT, white(eng_rank(3))); key_up(white(eng_rank(3))); frame();
+     turn(EN_K2, 1);
+@@ -5125,13 +5120,14 @@ static int test_fm4_retired(void)
+     }
+     bad += check("PRESETS KNOB 2: the engines in order, DIGITAL skipped, back to the first",
+                  seen == all && TSEL->eng_req == 0u && eng_step(0, 1) == ENGI_FM6 && eng_step(ENGI_FM6, 1) == 2u &&
+-                 eng_step(ENGI_FM6, -1) == 0u && eng_step(0, -1) == (FELUCCA_ADPCM ? ENGI_ADPCM : ENGI_DRUM));
++                 eng_step(ENGI_FM6, -1) == 0u && eng_step(0, -1) == 4u);   /* (Topo: SAMPLE last) */
+     {   /* the display order (engines.c ENGINE_ORDER): every engine one can pick once; the PRESETS list follows it */
+-        static const char *const ORDER[] = {"ANALOG", "FM6", "PHASE", "LOFI", "SAMPLE", "VOICE", "TRIO", "WHEEL", "GRAIN",
++        static const char *const ORDER[] = {"ANALOG", "FM6", "PHASE", "LOFI", "TOPO", "VOICE", "TRIO", "WHEEL", "GRAIN",
+                                             "PHYS", "NOISE", "SLICE", "DRUM",
+ #if FELUCCA_ADPCM
+                                             "ADPCM",
+ #endif
++                                            "SAMPLE",                  /* (Topo: last, its key TOPO's) */
+         };
+         uint32_t last = 0xFFu, r = 0, n = 0;
+         ok = NENG_SHOWN == NELEM(ORDER);
+@@ -5147,7 +5143,7 @@ static int test_fm4_retired(void)
+             last = e;
+             r++;
+         }
+-        bad += check("engines shown ANALOG FM6 PHASE ... NOISE SLICE DRUM ADPCM (ENGINE_ORDER); PRESETS lists them so",
++        bad += check("engines shown ANALOG FM6 PHASE LOFI TOPO ... NOISE SLICE DRUM ADPCM SAMPLE (ENGINE_ORDER); PRESETS lists them so",
+                      ok && r == NENG_SHOWN);
+     }
+     /* a user preset stored with engine 1: kept as it is, it loads as FM6 with the converted patch */
+diff --git a/web/editor.html b/web/editor.html
+index d9db178..5a5323a 100644
+--- a/web/editor.html
++++ b/web/editor.html
+@@ -1687,7 +1687,7 @@ function makeMockDevice(opt = {}) {
+     E("MIDI", ["USB", "TRS"], 0), E("SYNC", NDASH, 0), E("ROUT", ["CH1-4", "SEL", "CH5-8", "CH9-12", "CH13-16", "TRACK"], 0), D("CPU", F.INT, 0, 0, 0),
+     D("SLOT", F.INT, 1, 4, 1), E("NAME", NDASH, 0), E("LOAD", NGO, 0), E("SAVE", NGO, 0),
+     E("ENG", ["ANALOG", "-", "PHASE", "LOFI", "SAMPLE", "VOICE", "TRIO", "WHEEL",
+-      "GRAIN", "PHYS", "DRUM", "NOISE", "FM6", "SLICE"], 0), E("SET", NGO, 0),
++      "GRAIN", "PHYS", "DRUM", "NOISE", "FM6", "SLICE", "TOPO"], 0), E("SET", NGO, 0),
+     E("CLRSQ", NGO, 0), E("INIT", NGO, 0),
+     E("TYPE", ["ROOM", "SPRING", "HALL"], 2),       /* G_RTYPE (id 24, was G_DRCH): the reverb's model (HALL: 1.2) */
+     D("-", F.INT, 0, 0, 0), D("-", F.INT, 0, 0, 0),   /* G_DRLVL, G_DRREV: inert since 1.0 */
+@@ -1774,6 +1774,20 @@ function makeMockDevice(opt = {}) {
+         E("DIV", ["4", "8", "16", "32", "AUTO", "MAN"], 2), D("START", F.INT, 0, 31, 0), D("PTCH", F.SEMI, -24, 24, 0),
+         E("MODE", ["ONE", "GATE", "LOOP"], 0), E("REV", ["OFF", "ON"], 0), D("DCAY", F.TIME, 0, 127, 127), D("TONE", F.INT, 0, 127, 127)],
+       presets: [P("CHOP", [0, 2, 0, 0, 0, 0, 127, 127], [0, 127, 127, 30], 0, 9), P("STUTTER", [0, 1, 0, 0, 1, 0, 90, 110], [0, 127, 127, 12], 0, 10)] },
++    { name: "TOPO", titles: ["TOPO", "TAPE"], edit: [E("MODE", ["PD", "ORGAN", "TRI", "GLASS", "SAWS", "NOISE", "BRASS", "OBPAD", "STRNG",
++        "CHOIR", "SUB"], 0), D("DTN", F.PCT, 0, 127, 32), D("WARB", F.PCT, 0, 127, 91), D("CUT", F.PCT, 0, 127, 48),
++        D("DRFT", F.PCT, 0, 127, 76), D("TONE", F.PCT, 0, 127, 30), D("SUB", F.PCT, 0, 127, 0), D("HISS", F.PCT, 0, 127, 24)],
++      presets: [P("TAPE PD", [0, 32, 91, 48, 76, 30, 0, 24], [90, 100, 127, 110], 0, 0),
++        P("GLASS", [3, 30, 24, 100, 90, 104, 0, 4], [40, 100, 110, 112], 0, 0),
++        P("DARK SAWS", [4, 100, 60, 26, 30, 40, 70, 2], [85, 100, 127, 105], 0, 0),
++        P("STRINGS", [8, 40, 30, 112, 100, 100, 0, 2], [98, 100, 127, 112], 0, 0),
++        P("ORGAN", [1, 8, 12, 90, 20, 100, 0, 6], [0, 100, 127, 22], 0, 0),
++        P("CHOIR", [9, 36, 50, 64, 70, 70, 0, 10], [104, 100, 127, 116], 0, 0),
++        P("BRASS", [6, 40, 40, 104, 60, 110, 0, 4], [60, 95, 100, 80], 0, 0),
++        P("OB PAD", [7, 60, 55, 70, 72, 20, 25, 12], [85, 100, 127, 105], 0, 0),
++        P("SOFT TRI", [2, 26, 50, 64, 60, 50, 0, 14], [80, 100, 127, 100], 0, 0),
++        P("NOISE WASH", [5, 64, 100, 72, 114, 96, 0, 0], [110, 100, 127, 120], 0, 0),
++        P("LOW ANCHOR", [10, 19, 51, 40, 44, 50, 0, 8], [70, 100, 127, 100], 1, 0)] },   /* Topo's drone (src/eng_topo.c, engine 15; 14 without ADPCM) */
+   ];
+   const FM6_E = ENG.findIndex((e) => e.name === "FM6"), FM6_OWN = FM6.FACTORY_PK.length, DRUM_E = ENG.findIndex((e) => e.name === "DRUM");
+   /* factory PATTERNS[] (engines.c; the device loads them from SAVE > PHRASES, presets only suggest one): absolute
+@@ -2427,8 +2441,8 @@ function enumShown(d) {
+ /* the order the device shows its engines in (src/engines.c ENGINE_ORDER): the lists here follow it, the protocol keeps
+    the engine numbers. engineOrder(names): the indices of names in that order, "-" (a reserved number) left out; a name
+    the list does not know (another firmware) follows in index order */
+-const ENGINE_ORDER = ["ANALOG", "FM6", "DIGITAL", "PHASE", "LOFI", "SAMPLE", "VOICE", "TRIO", "WHEEL", "GRAIN", "PHYS", "NOISE",
+-  "SLICE", "DRUM"];
++const ENGINE_ORDER = ["ANALOG", "FM6", "DIGITAL", "PHASE", "LOFI", "TOPO", "VOICE", "TRIO", "WHEEL", "GRAIN", "PHYS", "NOISE",
++  "SLICE", "DRUM", "ADPCM", "SAMPLE"];   /* (Topo: TOPO in SAMPLE's place, SAMPLE last) */
+ function engineOrder(names) {
+   const rank = (n) => { const k = ENGINE_ORDER.indexOf(n); return k < 0 ? ENGINE_ORDER.length : k; };
+   return (names || []).map((n, i) => i).filter((i) => names[i] !== "-")
+diff --git a/web/test_web.mjs b/web/test_web.mjs
+index af3179f..e6b3a6c 100644
+--- a/web/test_web.mjs
++++ b/web/test_web.mjs
+@@ -53,7 +53,7 @@ async function editorMock() {
+   inp.onmidimessage = (e) => link.receive(e.data);
+   const rq = async (r, o) => link.request(r, o);
+   const info = E.parse[E.CMD.INFO](await rq(E.req.info()));
+-  ok(info.nengines === 14 && info.engines[1] === "-" && info.engines[12] === "FM6" && info.engines[13] === "SLICE"
++  ok(info.nengines === 15 && info.engines[1] === "-" && info.engines[12] === "FM6" && info.engines[13] === "SLICE" && info.engines[14] === "TOPO"
+  && info.engines[5] === "VOICE" && info.engines[6] === "TRIO" && info.engines[7] === "WHEEL" && info.engines[8] === "GRAIN" && info.engines[9] === "PHYS" && info.engines[10] === "DRUM" && info.engines[11] === "NOISE" && info.pcount === 114 && info.pe0 === 106 && info.engines[4] === "SAMPLE",
+     "editor: INFO");
+   let descs = 0;
+@@ -158,15 +158,15 @@ async function editorMock() {
+   ok(!prefs.favorites[info.nengines][31] && !E.devicePresetRows(info, names, prefs).some((r) => r.user), "editor: erased slot disappears and loses star");
+   {   /* the lists in the device's order (engines.c ENGINE_ORDER): FM6 second, DRUM last, "-" never; the numbers stay */
+     const shown = E.engineOrder(info.engines).map((i) => info.engines[i]);
+-    ok(shown.join() === "ANALOG,FM6,PHASE,LOFI,SAMPLE,VOICE,TRIO,WHEEL,GRAIN,PHYS,NOISE,SLICE,DRUM" &&
++    ok(shown.join() === "ANALOG,FM6,PHASE,LOFI,TOPO,VOICE,TRIO,WHEEL,GRAIN,PHYS,NOISE,SLICE,DRUM,SAMPLE" &&   /* (Topo) */
+        E.engineOrder(info.engines)[1] === 12 && E.engineOrder(info.engines)[12] === 10,
+-       "editor: engines listed FM6 second, DRUM last (indices kept)");
++       "editor: engines listed FM6 second, TOPO in SAMPLE's place, SAMPLE last (indices kept)");
+     ok(E.engineOrder(["ANALOG", "X", "-", "DRUM", "FM6"]).join() === "0,4,3,1", "editor: an unknown engine follows the known ones");
+     m.state.favorites[10][0] = m.state.favorites[12][0] = true;
+     await rq(E.req.uiSet(3, 0));
+     prefs = await E.readDevicePreferences(rq, info, names, prefs);
+     const rows = E.devicePresetRows(info, names, prefs).filter((r) => !r.user), eng = [...new Set(rows.map((r) => r.engine))];
+-    ok(eng[0] === 0 && eng[1] === 12 && eng[eng.length - 1] === 10, "editor: device presets in the device's engine order");
++    ok(eng[0] === 0 && eng[1] === 12 && eng[eng.length - 1] === 4, "editor: device presets in the device's engine order");   /* (Topo: SAMPLE last) */
+   }
+   const none = await E.readDevicePreferences(() => { throw new Error("unexpected request"); }, { uiCaps: 0 }, []);
+   ok(none === null, "editor: old firmware receives no unsupported preference requests");
+@@ -715,7 +715,7 @@ async function editorLibrarian() {
+   ok(file.format === "felucca-library" && file.version === 1 && file.pCount === 114 && file.paramLabels.length === 114 && file.paramLabels[81] === "CHRD" && file.paramLabels[82] === "VOIC" &&
+     file.paramLabels[83] === "KICK" && file.paramLabels[90] === "BELL" && file.paramLabels.slice(91, 96).join() === "SYNC,TRIG,POL,QNTZ,SPRD" &&
+     file.paramLabels.slice(96, 106).join() === "INSRT,INS A,INS B,INS C,MIX,TYPE,ESYNC,AT,ATDST,ATAMT" &&
+-    file.engines.length === 14,
++    file.engines.length === 15,
+     "library file: versioned, with P_COUNT, labels and engines");
+   const back = E.readLibraryFile(file, ctx);
+   ok(back.patches.length === 2 && !back.skipped && eq(back.patches[0].p, cap.p) && eq(back.patches[1].p, bass.p)

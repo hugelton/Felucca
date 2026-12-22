@@ -17,6 +17,12 @@ static uint8_t *fav_bit(uint32_t engine, uint32_t preset, uint8_t *mask)   /* th
         *mask = (uint8_t)(1u << (preset % 8u));
         return &favorites.factory[engine][preset / 8u];
     }
+#ifdef ENGI_TOPO
+    if (engine == ENGI_TOPO && engine >= FAV_ENGINES && preset < 16u) {   /* Topo's TOPO: factory[11][30..31], bytes of
+        *mask = (uint8_t)(1u << (preset % 8u));                          * NOISE's row past its 4 presets */
+        return &favorites.factory[11][30u + preset / 8u];
+    }
+#endif
 #if FELUCCA_ADPCM
     if (engine == ENGI_ADPCM && preset < 8u) {
         *mask = (uint8_t)(1u << preset);

@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only
-- Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* Felucca UI drawing: the header, the four knob cards, the footer (steps + engine / preset / page)
-- and the frame; the panel between the cards and the footer is ui_graph.c. The layout:
-- flat SURF cards and panels on BG,
-- rounded corners, no rules (MENU > STYLE LINE: no SURF, 1 px rules between the areas instead: draw_gaps), colours from the theme tokens only (gfx.c T_*).
-- Type, by role: M (15 px) what is read: values, titles, messages, every list's rows, the
-- selected item's detail; S (12 px) what describes it: labels, units, key hints (a keycap's word), the footer, map
-- and layer cells, graph annotations, document text; L (28 px) the one big readout of a screen. Where M cannot fit
-- (a card value with its unit wider than the card, a dialog question or a header message too long) it is set in S;
-- free text (names) is ellipsised at its size. */
+ * and the frame; the panel between the cards and the footer is ui_graph.c. The layout:
+ * flat SURF cards and panels on BG,
+ * rounded corners, no rules (MENU > STYLE LINE: no SURF, 1 px rules between the areas instead: draw_gaps), colours from the theme tokens only (gfx.c T_*).
+ * Type, by role: M (15 px) what is read: values, titles, messages, every list's rows, the
+ * selected item's detail; S (12 px) what describes it: labels, units, key hints (a keycap's word), the footer, map
+ * and layer cells, graph annotations, document text; L (28 px) the one big readout of a screen. Where M cannot fit
+ * (a card value with its unit wider than the card, a dialog question or a header message too long) it is set in S;
+ * free text (names) is ellipsised at its size. */
 static void draw_menu(void);
 static int name_on(void);                              /* NAME (ui_name.c) */
 static uint64_t lock_held(void);                       /* parameter locks: the steps held on STEP (ui_input.c) */
@@ -24,7 +24,7 @@ static int32_t batt_level(void)                         /* thresholds 531 / 561 
     return song.batt_raw >= 591 ? 3 : song.batt_raw >= 561 ? 2 : song.batt_raw >= 531 ? 1 : 0;
 }
 /* A USB host powers us; there is no separate charger status line.
-- 4 means external power (a steady bolt inside the battery), otherwise its level. */
+ * 4 means external power (a steady bolt inside the battery), otherwise its level. */
 static int32_t batt_shown(void)
 {
     if (usb.config && !usb.suspended)
@@ -40,10 +40,10 @@ static void draw_rec_mark(int32_t x, uint16_t bg)
 }
 
 /* the battery: a 16 px Fukiai icon. The stock thresholds give 0..3 bars of 3; the font has 0..4 bars of 4:
-- each level takes the nearest share, 0 -> battery_0 (empty), 1 (1/3) -> battery_1 (1/4), 2 (2/3) ->
-- battery_3 (3/4), 3 (full) -> battery_4 (battery_2 is not used); USB power: battery_charging.
-- Colours as the drawn battery had them: one bar left the accent, empty MID (its outline), else THEME; USB power
-- (1.8): green (T_OK) */
+ * each level takes the nearest share, 0 -> battery_0 (empty), 1 (1/3) -> battery_1 (1/4), 2 (2/3) ->
+ * battery_3 (3/4), 3 (full) -> battery_4 (battery_2 is not used); USB power: battery_charging.
+ * Colours as the drawn battery had them: one bar left the accent, empty MID (its outline), else THEME; USB power
+ * (1.8): green (T_OK) */
 static uint32_t batt_icon(int32_t lvl)
 {
     static const uint8_t I[5] = {ICON_X_BAT0, ICON_X_BAT1, ICON_X_BAT3, ICON_X_BAT4, ICON_X_BAT_CHG};
@@ -57,15 +57,15 @@ static void draw_battery(int32_t bx)
 
 /* ---------------------------------------------------- rolling digits --- */
 /* A number that changes rolls its changed digits like a slot machine; only the drawing: the value, the gauge,
-- the hot colour and the sound change at once. Up: the old digit leaves upward and the new one comes from below;
-- down: the reverse. ROLL_FRAMES UI frames (ui.frame, ~135 ms) on an integer ease-out (ROLL_EASE: cubic, over
-- half-way in a quarter of the time, no overshoot); the ones digit first, each place one frame later, all ending
-- together on a frame equal to the static render. Clipped to the value strip, which alone is redrawn while it
-- rolls (a card: rows ROLL_Y.., the header: the BPM's columns). Characters other than digits never roll.
-- A change during a roll retargets it: it restarts from the value it was going to. Shown at once (no roll):
-- a change within ROLL_SNAP frames of the last one (a fast turn reads better as plain numbers), another
-- shape (length, sign, a non-digit, a name or an enum, a value set in S), another label or unit, a track /
-- engine / palette change (ui.roll[].sig), ui.force (a page change), a card's first draw; MENU > ANIM OFF (#46). */
+ * the hot colour and the sound change at once. Up: the old digit leaves upward and the new one comes from below;
+ * down: the reverse. ROLL_FRAMES UI frames (ui.frame, ~135 ms) on an integer ease-out (ROLL_EASE: cubic, over
+ * half-way in a quarter of the time, no overshoot); the ones digit first, each place one frame later, all ending
+ * together on a frame equal to the static render. Clipped to the value strip, which alone is redrawn while it
+ * rolls (a card: rows ROLL_Y.., the header: the BPM's columns). Characters other than digits never roll.
+ * A change during a roll retargets it: it restarts from the value it was going to. Shown at once (no roll):
+ * a change within ROLL_SNAP frames of the last one (a fast turn reads better as plain numbers), another
+ * shape (length, sign, a non-digit, a name or an enum, a value set in S), another label or unit, a track /
+ * engine / palette change (ui.roll[].sig), ui.force (a page change), a card's first draw; MENU > ANIM OFF (#46). */
 #define ROLL_FRAMES 9u
 #define ROLL_SNAP 3u                                    /* frames (~45 ms) */
 #define ROLL_BPM 4u                                     /* ui.roll[]: the four cards, then the header BPM */
@@ -75,7 +75,7 @@ static const uint8_t ROLL_EASE[17] = {0, 45, 84, 118, 147, 172, 193, 210, 223, 2
 
 static int roll_digit(char c) { return c >= '0' && c <= '9'; }
 /* +1 / -1: b rolls in from a (same length, digits where a has digits, the rest equal and one of + - .),
-- the sign of b - a; 0: b is shown at once */
+ * the sign of b - a; 0: b is shown at once */
 static int roll_dir(const char *a, const char *b)
 {
     uint32_t i;
@@ -104,8 +104,8 @@ static void roll_note(uint32_t k, const char *a, const char *b, int snap)
     ui.roll[k].dir = (int8_t)d;
 }
 /* s (M) at x, y with field k's roll: each character at its pen in s (the digits are tabular and never kerned,
-- so the old value has the same pens); a rolling digit has moved o of the strip's h rows (ROLL_EASE, one frame
-- later per place from the right), clipped to the strip. The roll's last frame clears it: the static text. */
+ * so the old value has the same pens); a rolling digit has moved o of the strip's h rows (ROLL_EASE, one frame
+ * later per place from the right), clipped to the strip. The roll's last frame clears it: the static text. */
 static int32_t roll_text(uint32_t k, int32_t x, int32_t y, const char *s, uint16_t fg)
 {
     const aafont_t *f = &AF_M;
@@ -148,19 +148,19 @@ static int32_t roll_text(uint32_t k, int32_t x, int32_t y, const char *s, uint16
 }
 
 /* the header (y 0..24), three calm slots (1.2):
--   left    the selected track's cushion (ink 4..20), the PROJECT slot letter of its pattern ("1 A", head_slot), the REC
--           mark attached (filled: it is armed; outlined: another). A message centred hides the letter (its room)
--   centre  the play state (stop, play, the song's disc), the metronome and the BPM (BPM LOCK ON: a lock right of
--           it), the group's ink centred on x 120 (head_geo). The metronome swings on the click's beats (seq.c click_beat_now): mirrored
--           on the bar's 2nd and 4th, the accent's on its 1st; stopped, still and MID
--   right   the octave, or the song row while a song plays (ending at 208), and the battery (ink 216..236; its bolt
--           says USB power: no separate USB icon)
-- A message or a layer's label replaces the centre and the octave, centred on x 120, up to
-- 166 px; while the BPM is being changed (a SELECT turn: bpm_t) or in the GLO layer the centre stays and the message
-- goes right of the BPM (over the right slot). Every element's ink centred on row 12 (H_HEAD / 2; ui_test.c
-- test_head_centres): icons by cv_icon_mid, text by its capitals' band (CAP_IN; the odd row left over above it, as
-- everywhere): M (BPM, the song row, the octave, a message: capitals rows 6..16) from y 2, S (OCT, a key hint: rows 7..15)
-- from y 4 */
+ *   left    the selected track's cushion (ink 4..20), the PROJECT slot letter of its pattern ("1 A", head_slot), the REC
+ *           mark attached (filled: it is armed; outlined: another). A message centred hides the letter (its room)
+ *   centre  the play state (stop, play, the song's disc), the metronome and the BPM (BPM LOCK ON: a lock right of
+ *           it), the group's ink centred on x 120 (head_geo). The metronome swings on the click's beats (seq.c click_beat_now): mirrored
+ *           on the bar's 2nd and 4th, the accent's on its 1st; stopped, still and MID
+ *   right   the octave, or the song row while a song plays (ending at 208), and the battery (ink 216..236; its bolt
+ *           says USB power: no separate USB icon)
+ * A message or a layer's label replaces the centre and the octave, centred on x 120, up to
+ * 166 px; while the BPM is being changed (a SELECT turn: bpm_t) or in the GLO layer the centre stays and the message
+ * goes right of the BPM (over the right slot). Every element's ink centred on row 12 (H_HEAD / 2; ui_test.c
+ * test_head_centres): icons by cv_icon_mid, text by its capitals' band (CAP_IN; the odd row left over above it, as
+ * everywhere): M (BPM, the song row, the octave, a message: capitals rows 6..16) from y 2, S (OCT, a key hint: rows 7..15)
+ * from y 4 */
 #define HEAD_SY CAP_IN(S, H_HEAD)
 #define HEAD_MY CAP_IN(M, H_HEAD)
 #define HEAD_TRK_X 4                                   /* the track cushion's cell */
@@ -172,13 +172,13 @@ static int32_t roll_text(uint32_t k, int32_t x, int32_t y, const char *s, uint16
 #define HEAD_GAP 4                                     /* ink to ink: the metronome -> the BPM -> the lock */
 #define HEAD_PLAY_GAP 6                                /* the play state -> the metronome */
 /* the header's centre (1.5.6): the play state, the metronome and the BPM (BPM LOCK ON: its lock) as one group, its
-- ink (gx0 .. gx1, past it) centred on x 120 (before: the BPM's alone, the rest hanging off to the left). The play
-- state's slot (px0 .. px1) is as wide as the wider of stop and play, so the group stays put on PLAY / STOP (the
-- narrower ink right-aligned in it, its gap to the metronome kept; a song's disc reaches a few px further left). The
-- digits are placed by as many 0s as the BPM has digits (tabular figures: the same advance), so nothing moves while
-- the tempo changes, only with a digit more or less (or BPM LOCK turned). bx: the pen of the BPM, b: its ink; the
-- metronome's ink (mx0 .. mx1, past it); the BPM's rolling strip (sx0 .. sx1: between the metronome's cell, either
-- way round, and the lock's) */
+ * ink (gx0 .. gx1, past it) centred on x 120 (before: the BPM's alone, the rest hanging off to the left). The play
+ * state's slot (px0 .. px1) is as wide as the wider of stop and play, so the group stays put on PLAY / STOP (the
+ * narrower ink right-aligned in it, its gap to the metronome kept; a song's disc reaches a few px further left). The
+ * digits are placed by as many 0s as the BPM has digits (tabular figures: the same advance), so nothing moves while
+ * the tempo changes, only with a digit more or less (or BPM LOCK turned). bx: the pen of the BPM, b: its ink; the
+ * metronome's ink (mx0 .. mx1, past it); the BPM's rolling strip (sx0 .. sx1: between the metronome's cell, either
+ * way round, and the lock's) */
 typedef struct { int32_t bx, b[4], mx0, mx1, sx0, sx1, px0, px1, gx0, gx1; } head_geo_t;
 static void head_geo(head_geo_t *g, const char *bpm)
 {
@@ -209,7 +209,7 @@ static void head_geo(head_geo_t *g, const char *bpm)
     g->sx1 = g->bx + g->b[2] + HEAD_GAP - lb[0];
 }
 /* the metronome with its ink at x0 (beat: click_beat_now; the 2nd and 4th mirrored, the same ink box; the 1st the
-- accent's). Mirrored by cv_flip: the cell's alpha drawn right to left, no second glyph */
+ * accent's). Mirrored by cv_flip: the cell's alpha drawn right to left, no second glyph */
 static void head_metro(int32_t x0, int32_t beat)
 {
     int32_t ib[4], c = 16;
@@ -259,9 +259,9 @@ static int head_is_hint(const char *s)
     return i && s[i] == ' ' && kc_tag(s + i + 1u, &n) >= 0;
 }
 /* a message / a layer's label at x, or centred on x 120 (x < 0), at most maxw px with its
-- icon (ui.c MSG_NOFILE: the accent's) and a locked layer's lock. A message in M (as the panel's titles), a key hint
-- (a layer's label, "[SAVE] HOLD TO UNDO") in S as every keycap's word; a message M cannot hold in maxw (right of the
-- BPM; a long name) in S, ellipsised there if it must be */
+ * icon (ui.c MSG_NOFILE: the accent's) and a locked layer's lock. A message in M (as the panel's titles), a key hint
+ * (a layer's label, "[SAVE] HOLD TO UNDO") in S as every keycap's word; a message M cannot hold in maxw (right of the
+ * BPM; a long name) in S, ellipsised there if it must be */
 static void head_msg(int32_t x, int32_t maxw)
 {
     const char *m = ui.msg_t ? ui.msg : layer_head();
@@ -283,10 +283,10 @@ static void head_msg(int32_t x, int32_t maxw)
         cv_icon_mid(x + 6, H_HEAD / 2, 16, ICON_X_LOCK, T_THEME, T_BG);
 }
 /* the slot letter after the track's cushion (1.2): the PROJECT slot of the pattern the selected track plays or edits.
-- A song playing: its section's slot for the track ("-" silent there); else the slot the working pattern came from
-- (ui.c pat_from: the last PROJECT load or save), with a mark ("A*") once it was edited since (its steps, LEN DIV SWING
-- GATE, QUANTIZE or automation: ui.c pat_from_sig); none at power-on, after a PHRASES pattern or the editor's restore.
-- b: the letter (b[1] '*' or 0); 0 = none */
+ * A song playing: its section's slot for the track ("-" silent there); else the slot the working pattern came from
+ * (ui.c pat_from: the last PROJECT load or save), with a mark ("A*") once it was edited since (its steps, LEN DIV SWING
+ * GATE, QUANTIZE or automation: ui.c pat_from_sig); none at power-on, after a PHRASES pattern or the editor's restore.
+ * b: the letter (b[1] '*' or 0); 0 = none */
 static int head_slot(char *b)
 {
     uint32_t k = song.sel % NTRK, s;
@@ -372,7 +372,7 @@ static void draw_head(void)
     metro_x = -1;
     cv_begin(240, H_HEAD, T_BG);
     cv_icon_mid(HEAD_TRK_X, H_HEAD / 2, 16, trk_icon(song.sel, 1), midi_lit(song.sel) ? T_TEXT : T_ACCENT, T_BG);   /* (1.5.5:
-- a MIDI IN note into it, #208: lit) */
+                                                       * a MIDI IN note into it, #208: lit) */
     if (slot && (centre || !msg)) {                    /* the slot letter (not under a message centred: its room) */
         char l[2] = {sl[0], 0};
         GFX_HOOK_ALIGN(0, 0, 0, H_HEAD, AL_V, "header text on its middle");
@@ -386,7 +386,7 @@ static void draw_head(void)
         int32_t ib[4], lx = g.bx + g.b[2];             /* lx: the right end of the BPM (and its lock) */
         uint32_t id = song.playing ? (chain.running ? ICON_X_SONG : ICON_X_PLAY) : seq_counting() ? ICON_X_PLAY : ICON_X_STOP;
         icon_ink(16, id, ib);                          /* the play state: the song's disc, play (counting in: the
-- accent's, about to play), stop */
+                                                        * accent's, about to play), stop */
         cv_icon_mid(g.px1 - ib[2], H_HEAD / 2, 16, id, /* (right-aligned in its slot) */
                     song.playing ? T_THEME : seq_counting() ? T_ACCENT : T_MID, T_BG);
         head_metro(g.mx0, beat);
@@ -414,7 +414,7 @@ static void draw_head(void)
     cv_blit(0, Y_HEAD);
 }
 /* LINE: 1 px dividers in the BG gaps between the strips, not around them: under the header, above and
-- below the panel, and between the four columns over rows y .. y + h (the cards; the mixer's strips too) */
+ * below the panel, and between the four columns over rows y .. y + h (the cards; the mixer's strips too) */
 #define RULE_X0 CARD_X(0)
 #define RULE_W (CARD_X(3) + CARD_W - CARD_X(0))
 static void lcd_rule(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
@@ -423,7 +423,7 @@ static void lcd_rule(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
     GFX_HOOK_RULE(x, y, w, h);
 }
 /* The gaps are filled around the rules, never over them (#181: a rule filled BG, then drawn again, flashed on every
-- redraw). Rows y0 .. y1 - 1 across the screen; LINE: the rule on its middle row */
+ * redraw). Rows y0 .. y1 - 1 across the screen; LINE: the rule on its middle row */
 static void gap_rows(uint32_t y0, uint32_t y1)
 {
     uint32_t r = (y0 + y1) / 2u;
@@ -466,8 +466,8 @@ static void draw_frame(void)
 #define CARD_HOOK(v, u) ((void)0)                       /* host: a card value set in S (M too wide with its unit) */
 #endif
 /* MOTION on the cards (#63: values that move on their own): the selected track's motion-driven parameters
-- (motion.c motion_mask: PLAY ON and an event for the id), once per draw_columns; card_mot_next is set just
-- before a draw_column of a track parameter (card_mot_of) and taken by it; card_mot: the cards drawn with it. */
+ * (motion.c motion_mask: PLAY ON and an event for the id), once per draw_columns; card_mot_next is set just
+ * before a draw_column of a track parameter (card_mot_of) and taken by it; card_mot: the cards drawn with it. */
 static uint32_t card_mot_mask[(P_COUNT + 31u) / 32u];
 static uint8_t card_mot_next, card_mot;
 static void card_mot_of(const int16_t *vp)
@@ -477,9 +477,9 @@ static void card_mot_of(const int16_t *vp)
 }
 
 /* #251, MENU > LARGE: a tall card sets its value in one face over everything its knob can show (L where every value
-- fits L, else M, else S), so turning it never changes the value's size. card_span (what the knob shows: fn's text
-- of each value lo..hi) is set just before a draw_column (card_span_of / card_span_by) and taken by it; none: the
-- value's own face. The face is worked out when what the card is of changes (span_face's key), not every frame. */
+ * fits L, else M, else S), so turning it never changes the value's size. card_span (what the knob shows: fn's text
+ * of each value lo..hi) is set just before a draw_column (card_span_of / card_span_by) and taken by it; none: the
+ * value's own face. The face is worked out when what the card is of changes (span_face's key), not every frame. */
 typedef struct card_span {
     void (*fn)(const struct card_span *sp, int32_t v, char *val);   /* value v as the card shows it (val: 16) */
     const void *p;                                       /* fn's: a param_desc_t, a name list .. */
@@ -521,7 +521,7 @@ static void card_span_of(const param_desc_t *d)          /* a parameter: its who
     card_span_by(span_param, d, d->min, d->max, (int32_t)d->fmt);
 }
 /* the face of a tall card's value s (0 L, 1 M, 2 S): L where the sparse L face has its glyphs and it fits with 3 px
-- either side, M where it fits with 2 (52 px: "THUMB"), else S (cut by cv_text_fit when even S is too wide) */
+ * either side, M where it fits with 2 (52 px: "THUMB"), else S (cut by cv_text_fit when even S is too wide) */
 static uint32_t tall_face(const char *s)
 {
     return large_face_has(s) && ink_w(&AF_L, s) <= COL_W - 6 ? 0u : ink_w(&AF_M, s) <= COL_W - 4 ? 1u : 2u;
@@ -548,14 +548,14 @@ static uint32_t span_face(uint32_t c, const card_span_t *sp, const char *label)
 }
 
 /* MENU > LARGE, a tall card (ui.c LK_TALL; 57 x LG_CARD_H): which knob it is (a "K1" pill in M, the keycap's colours,
-- the accent while it turns, DIM when the knob does nothing here) and the icon at the right of it; the label in M
-- centred (S when M is too wide); the value centred in L, its figures twice the height of M (M, then S, when L is too
-- wide or the sparse L face lacks a glyph: gen_aa_font.py L_CHARS; #251: for any value the knob shows, sp: one face
-- for all of them, span_face); the unit (S) centred under it; the gauge. The value snaps (no rolling digits). MONO,
-- the knob just turned: the label inverted as on the small cards. */
+ * the accent while it turns, DIM when the knob does nothing here) and the icon at the right of it; the label in M
+ * centred (S when M is too wide); the value centred in L, its figures twice the height of M (M, then S, when L is too
+ * wide or the sparse L face lacks a glyph: gen_aa_font.py L_CHARS; #251: for any value the knob shows, sp: one face
+ * for all of them, span_face); the unit (S) centred under it; the gauge. The value snaps (no rolling digits). MONO,
+ * the knob just turned: the label inverted as on the small cards. */
 #ifndef LARGE_HOOK
 #define LARGE_HOOK(s, why) ((void)0)                    /* host: a tall card's value and its face (0 L, 1 M: a glyph not
-- in L, 2 M: L too wide, 3 S) */
+                                                         * in L, 2 M: L too wide, 3 S) */
 #endif
 #define LG_MY 4                                         /* the K pill: rows 4..21 */
 #define LG_MH 18
@@ -639,13 +639,13 @@ static void draw_column_tall(uint32_t c, const char *label, const char *val, con
 }
 
 /* one card = one knob: [icon] LABEL / value unit / gauge on a SURF card, redrawn only when it changed.
-- The value is M, or S when M is too wide (engine names, long ENUMs); the unit S after it. The gauge is
-- a 3 px rounded bar: BG track, THEME fill. The knob just turned (hot): icon, label, value and gauge in
-- the accent. ratio: 0..1000 for the gauge, -1 = no gauge. icon: ICON_* (icons.c), ICON_AUTO = by label;
-- a label too long to share the card with its icon goes without it. A parameter MOTION drives (card_mot_next):
-- the motion icon in place of its own, in the theme colour; a long label moves it left, up to the card's edge;
-- a label with no room for it at all (or FELUCCA_ICONS=0): the label in the theme colour.
-- vc: the value's colour (T_THEME, T_DIM inactive, T_ACCENT the knob just turned) */
+ * The value is M, or S when M is too wide (engine names, long ENUMs); the unit S after it. The gauge is
+ * a 3 px rounded bar: BG track, THEME fill. The knob just turned (hot): icon, label, value and gauge in
+ * the accent. ratio: 0..1000 for the gauge, -1 = no gauge. icon: ICON_* (icons.c), ICON_AUTO = by label;
+ * a label too long to share the card with its icon goes without it. A parameter MOTION drives (card_mot_next):
+ * the motion icon in place of its own, in the theme colour; a long label moves it left, up to the card's edge;
+ * a label with no room for it at all (or FELUCCA_ICONS=0): the label in the theme colour.
+ * vc: the value's colour (T_THEME, T_DIM inactive, T_ACCENT the knob just turned) */
 static void draw_column(uint32_t c, const char *label, const char *val, const char *unit, uint16_t vc,
                         int32_t ratio, uint32_t icon)
 {
@@ -679,7 +679,7 @@ static void draw_column(uint32_t c, const char *label, const char *val, const ch
     key[n + 2] = (char)('A' + ((vc >> 8) & 15u));
     key[n + 3] = (char)('A' + (vc >> 12));
     key[n + 4] = (char)(' ' + (ratio < 0 ? 0 : 1 + ratio * (COL_W - 10) / 1000));   /* the gauge's own pixel (as
-- drawn: gw; ratio / 20 missed a pixel inside a step, #63 soak) */
+                                                        * drawn: gw; ratio / 20 missed a pixel inside a step, #63 soak) */
     key[n + 5] = (char)(icon == ICON_NONE ? '~' : '!' + icon % 90u);
     key[n + 6] = (char)('0' + hot + 2 * mot + 4 * (int)kind);
     key[n + 7] = 0;
@@ -723,7 +723,7 @@ static void draw_column(uint32_t c, const char *label, const char *val, const ch
     if (label[0] || val[0]) {
         if (!strip && label[0]) {
             /* MENU > LARGE on a list / graph page or a layer (LK_LABEL): the label in M where it fits the card (its
-- capitals rows 5..15, the icon on them when it fits too), else in S as without LARGE */
+             * capitals rows 5..15, the icon on them when it fits too), else in S as without LARGE */
             const aafont_t *lf = kind == LK_LABEL && 5 + text_w(&AF_M, label) <= COL_W - 2 ? &AF_M : &AF_S;
             int32_t lw = text_w(lf, label), ix = 5, ly = lf == &AF_M ? 1 : 3;
             int32_t cy = ly + (lf == &AF_M ? AF_M_CAP_Y : AF_S_CAP_Y), chh = lf == &AF_M ? AF_M_CAP_H : AF_S_CAP_H;
@@ -788,7 +788,7 @@ static void foot_hint(char *a, char *b)
 }
 
 /* SAVE > USER / PROJECT: EDIT renames the selected slot (ui_name.c); SEQ > AUTOMATION: EDIT deletes the row's
-- record (ui_events.c); 0 = not such a page, 1 an empty slot (PLAY, QUANTIZE, + ADD), 2 used */
+ * record (ui_events.c); 0 = not such a page, 1 an empty slot (PLAY, QUANTIZE, + ADD), 2 used */
 static uint32_t foot_rename(void)
 {
     uint32_t g = ui.home ? GR_NONE : cur_page()->graph;
@@ -805,8 +805,8 @@ static uint32_t foot_rename(void)
 }
 
 /* the sound's name on the track: a user preset or the engine's preset (b holds 16). FM6 (#309): on a bank slot
-- (B1..B32) the name of the bank voice it plays; on OWN the patch's own name when it is not the name of the factory
-- patch of the track's preset (an edited factory patch keeps the preset's name) */
+ * (B1..B32) the name of the bank voice it plays; on OWN the patch's own name when it is not the name of the factory
+ * patch of the track's preset (an edited factory patch keeps the preset's name) */
 static void sound_name(const track_t *t, char *b)
 {
     const engine_t *e = ENGINES[t->eng_req % NENGINES];
@@ -870,7 +870,7 @@ static void draw_foot(void)
     if (grid_on())
         sig += 0x51EDu + (uint32_t)black_held(GK_ACC) * 977u;
     help = ui.help_t && !ui.ml.on ? help_page() : 0;   /* 1.5, HELP ON: the page's hint for ~2 s after it was entered
-- (not while MIDI LEARN shows its line) */
+                                                       * (not while MIDI LEARN shows its line) */
     if (help)
         sig = str_hash(sig + 0x4E1Bu, help);
     if (ui.ml.on && !act_cols()) {                        /* MIDI LEARN (midi_learn.c): what is picked, its CC */
@@ -935,7 +935,7 @@ static void draw_foot(void)
         }
     }
     {   /* row 2: engine icon + name, sound, page title at the right with its icon before it (MIXER, PHRASES, SONG,
-- AUTOMATION); icons: their ink on the names' capitals */
+         * AUTOMATION); icons: their ink on the names' capitals */
         uint32_t pi = ui.home ? ICON_NONE : page_icon(pg), ei = FELUCCA_ICONS ? engine_icon(ename) : ICON_NONE;
         int32_t r = 232, tx, ex, need = text_w(&AF_S, pn), ew = text_w(&AF_S, ename);
         ex = 8 + (FELUCCA_ICONS ? 12 + 5 : 0) + (ew < 80 ? ew : 80);   /* (where the engine's name ends) */
@@ -1082,7 +1082,7 @@ static void draw_columns(void)
             const step_t *cs = &t->step[step % NSTEP];
             uint32_t sk = ev_skind(id), sv = (uint32_t)(k == EVK_ADD ? ev_sadd(sk) : ev_sval(cs, sk));
             int plays = sk == EVK_CHANCE || (cs->time == ST_NOTE && (cs->n || cs->hit));   /* (RATCH does nothing on a
-- REST, a TIE, empty: DIM) */
+                                                                                            * REST, a TIE, empty: DIM) */
             const char *u = "";
             if (sk == EVK_CHANCE) {                    /* (1.5.5: a condition, "1:4") */
                 u = ev_chance_fmt(val, (int32_t)sv);
@@ -1213,7 +1213,7 @@ static void draw_columns(void)
         return;
     }
     if (detail_on()) {                                  /* DETAIL (1.5.1, #199): the cursor step's CHANCE RATCH NUDGE VEL;
-- DIM where they do not play (ui_input.c sd_turn) */
+                                                         * DIM where they do not play (ui_input.c sd_turn) */
         static const char *const SD_LABEL[4] = {"CHANCE", "RATCH", "NUDGE", "VEL"};
         const step_t *st = &seq_steps(TSEL)[ui.cursor];
         for (c = 0; c < 4u; c++) {
@@ -1354,20 +1354,20 @@ static void draw_columns(void)
 
 
 /* The power-on splash (main.c fm1_main, web/emu felucca_web.c; 1.1.5): a RAISE square centred on the screen, square
-- corners (in every style; LINE too: RAISE from the palette's SURF), in it in AF_M, the ink SPL_PAD in from the left:
-- at the top the name and the version, the first line's capitals' top SPL_PAD down; at the bottom the maker and
-- "with community", the last line's capitals' bottom (its baseline) SPL_PAD up from the square's bottom. Both
-- margins are measured to the capitals (the descender of "community" hangs into the bottom one, as off a baseline).
-- The square (176 x 176) is more than the canvas (CV_MAX, 240 x 124): it is filled straight on the screen and its
-- two text bands drawn on it as canvases, the top one from the square's top edge, the bottom one to its bottom edge.
-- In the saved palette (settings_init before it) */
+ * corners (in every style; LINE too: RAISE from the palette's SURF), in it in AF_M, the ink SPL_PAD in from the left:
+ * at the top the name and the version, the first line's capitals' top SPL_PAD down; at the bottom the maker and
+ * "with community", the last line's capitals' bottom (its baseline) SPL_PAD up from the square's bottom. Both
+ * margins are measured to the capitals (the descender of "community" hangs into the bottom one, as off a baseline).
+ * The square (176 x 176) is more than the canvas (CV_MAX, 240 x 124): it is filled straight on the screen and its
+ * two text bands drawn on it as canvases, the top one from the square's top edge, the bottom one to its bottom edge.
+ * In the saved palette (settings_init before it) */
 #define SPL_SQ 176                                  /* the square (even: centred exactly) */
 #define SPL_X0 ((240u - SPL_SQ) / 2u)               /* its top-left on the screen (x and y) */
 #define SPL_PAD 16                                  /* the text's inset: left (its ink), top and bottom (the capitals) */
 #define SPL_PITCH 20                                /* line to line */
 static const char *const SPLASH_LINES[] = {"Felucca", FELUCCA_VERSION, "H\xFCgelton Instruments", "with community"};
 /* a band of two lines, h tall, at y on the screen: the first line's top at ly; the two lines' capitals declared
-- against al0..al1 (mode: AL_V the band centred there, AL_B the last baseline on al1) */
+ * against al0..al1 (mode: AL_V the band centred there, AL_B the last baseline on al1) */
 static void splash_band(uint32_t y, uint32_t h, int32_t ly, const char *const *l, uint32_t mode, int32_t al0,
                         int32_t al1, const char *tag)
 {
@@ -1415,8 +1415,8 @@ static void draw_uboot(void)
 }
 
 /* the count-in (seq.c, MENU > COUNT-IN; 1.1, Discussion #131): over the page until the sequencer starts. Its bar's four
-- beats counted down, 4 3 2 1, in four cells (the beat now filled THEME, those gone dim), with 2 BARS which bar it is;
-- PLAY stops it. Drawn again on each beat (seq.c's state; the header stays live) */
+ * beats counted down, 4 3 2 1, in four cells (the beat now filled THEME, those gone dim), with 2 BARS which bar it is;
+ * PLAY stops it. Drawn again on each beat (seq.c's state; the header stays live) */
 #define CI_Y 88                                       /* the cells: 4 x 48 px, 8 px apart, 72 tall */
 #define CI_H 72
 static void draw_countin(void)
@@ -1609,33 +1609,6 @@ static void style_apply(void)
     }
 }
 
-/* Throttled TOPO contour overlay (~15-20 FPS): subtle elevation bands over the graph region */
-static void topo_draw_contours(void)
-{
-    uint32_t gy, gh, band, bands;
-    int32_t shift;
-    if (!topo_initialized || ui.uboot || ui.menu || name_on() || ui.confirm || seq_counting())
-        return;
-    if ((ui.frame & 3u) != 0u)
-        return;
-    gy = graph_y();
-    gh = graph_h();
-    if (gh < 12u || gy + gh > Y_FOOT)
-        return;
-    bands = 3u + (uint32_t)(topo_dsp.flt * 4.0f);
-    shift = (int32_t)(topo_dsp.warb * 12.0f);
-    for (band = 0; band < bands; band++) {
-        uint32_t y = gy + 2u + ((band * (gh - 4u)) / bands);
-        int32_t x = 8 + (((int32_t)band * (int32_t)(topo_dsp.detune * 28.0f) + shift) % 36);
-        uint32_t w = 24u + (uint32_t)(topo_dsp.chor * 40.0f);
-        if (x < 4)
-            x = 4;
-        if ((uint32_t)x + w > 236u)
-            w = 236u - (uint32_t)x;
-        lcd_fill((uint32_t)x, y, w, 1u, (band & 1u) ? T_RULE : T_MID);
-    }
-}
-
 static void ui_draw_page(uint32_t counting);
 static void ui_draw(void)
 {
@@ -1649,7 +1622,6 @@ static void ui_draw(void)
     if (!scr_frame())                                   /* MENU > SCREEN OFF: dark (or waking), nothing drawn */
         return;
     ui_draw_page(counting);
-    topo_draw_contours();
     scr_shown();
 }
 static void ui_draw_page(uint32_t counting)
@@ -1699,7 +1671,7 @@ static void ui_draw_page(uint32_t counting)
         return;
     }
     if (!ui.home && !page_visible(ui.page)) {          /* an OP page of a track that is not DIGITAL (without
-- FELUCCA_FM4: any track): EDIT 1 */
+                                                         * FELUCCA_FM4: any track): EDIT 1 */
         ui.page = (uint8_t)page_first(FAM_EDIT);
         page_entered();
     }

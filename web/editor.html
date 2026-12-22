@@ -1687,7 +1687,7 @@ function makeMockDevice(opt = {}) {
     E("MIDI", ["USB", "TRS"], 0), E("SYNC", NDASH, 0), E("ROUT", ["CH1-4", "SEL", "CH5-8", "CH9-12", "CH13-16", "TRACK"], 0), D("CPU", F.INT, 0, 0, 0),
     D("SLOT", F.INT, 1, 4, 1), E("NAME", NDASH, 0), E("LOAD", NGO, 0), E("SAVE", NGO, 0),
     E("ENG", ["ANALOG", "-", "PHASE", "LOFI", "SAMPLE", "VOICE", "TRIO", "WHEEL",
-      "GRAIN", "PHYS", "DRUM", "NOISE", "FM6", "SLICE"], 0), E("SET", NGO, 0),
+      "GRAIN", "PHYS", "DRUM", "NOISE", "FM6", "SLICE", "TOPO"], 0), E("SET", NGO, 0),
     E("CLRSQ", NGO, 0), E("INIT", NGO, 0),
     E("TYPE", ["ROOM", "SPRING", "HALL"], 2),       /* G_RTYPE (id 24, was G_DRCH): the reverb's model (HALL: 1.2) */
     D("-", F.INT, 0, 0, 0), D("-", F.INT, 0, 0, 0),   /* G_DRLVL, G_DRREV: inert since 1.0 */
@@ -1774,6 +1774,20 @@ function makeMockDevice(opt = {}) {
         E("DIV", ["4", "8", "16", "32", "AUTO", "MAN"], 2), D("START", F.INT, 0, 31, 0), D("PTCH", F.SEMI, -24, 24, 0),
         E("MODE", ["ONE", "GATE", "LOOP"], 0), E("REV", ["OFF", "ON"], 0), D("DCAY", F.TIME, 0, 127, 127), D("TONE", F.INT, 0, 127, 127)],
       presets: [P("CHOP", [0, 2, 0, 0, 0, 0, 127, 127], [0, 127, 127, 30], 0, 9), P("STUTTER", [0, 1, 0, 0, 1, 0, 90, 110], [0, 127, 127, 12], 0, 10)] },
+    { name: "TOPO", titles: ["TOPO", "TAPE"], edit: [E("MODE", ["PD", "ORGAN", "TRI", "GLASS", "SAWS", "NOISE", "BRASS", "OBPAD", "STRNG",
+        "CHOIR", "SUB"], 0), D("DTN", F.PCT, 0, 127, 32), D("WARB", F.PCT, 0, 127, 91), D("CUT", F.PCT, 0, 127, 48),
+        D("DRFT", F.PCT, 0, 127, 76), D("TONE", F.PCT, 0, 127, 30), D("SUB", F.PCT, 0, 127, 0), D("HISS", F.PCT, 0, 127, 24)],
+      presets: [P("TAPE PD", [0, 32, 91, 48, 76, 30, 0, 24], [90, 100, 127, 110], 0, 0),
+        P("GLASS", [3, 30, 24, 100, 90, 104, 0, 4], [40, 100, 110, 112], 0, 0),
+        P("DARK SAWS", [4, 100, 60, 26, 30, 40, 70, 2], [85, 100, 127, 105], 0, 0),
+        P("STRINGS", [8, 40, 30, 112, 100, 100, 0, 2], [98, 100, 127, 112], 0, 0),
+        P("ORGAN", [1, 8, 12, 90, 20, 100, 0, 6], [0, 100, 127, 22], 0, 0),
+        P("CHOIR", [9, 36, 50, 64, 70, 70, 0, 10], [104, 100, 127, 116], 0, 0),
+        P("BRASS", [6, 40, 40, 104, 60, 110, 0, 4], [60, 95, 100, 80], 0, 0),
+        P("OB PAD", [7, 60, 55, 70, 72, 20, 25, 12], [85, 100, 127, 105], 0, 0),
+        P("SOFT TRI", [2, 26, 50, 64, 60, 50, 0, 14], [80, 100, 127, 100], 0, 0),
+        P("NOISE WASH", [5, 64, 100, 72, 114, 96, 0, 0], [110, 100, 127, 120], 0, 0),
+        P("LOW ANCHOR", [10, 19, 51, 40, 44, 50, 0, 8], [70, 100, 127, 100], 1, 0)] },   /* Topo's drone (src/eng_topo.c, engine 15; 14 without ADPCM) */
   ];
   const FM6_E = ENG.findIndex((e) => e.name === "FM6"), FM6_OWN = FM6.FACTORY_PK.length, DRUM_E = ENG.findIndex((e) => e.name === "DRUM");
   /* factory PATTERNS[] (engines.c; the device loads them from SAVE > PHRASES, presets only suggest one): absolute
@@ -2427,8 +2441,8 @@ function enumShown(d) {
 /* the order the device shows its engines in (src/engines.c ENGINE_ORDER): the lists here follow it, the protocol keeps
    the engine numbers. engineOrder(names): the indices of names in that order, "-" (a reserved number) left out; a name
    the list does not know (another firmware) follows in index order */
-const ENGINE_ORDER = ["ANALOG", "FM6", "DIGITAL", "PHASE", "LOFI", "SAMPLE", "VOICE", "TRIO", "WHEEL", "GRAIN", "PHYS", "NOISE",
-  "SLICE", "DRUM"];
+const ENGINE_ORDER = ["ANALOG", "FM6", "DIGITAL", "PHASE", "LOFI", "TOPO", "VOICE", "TRIO", "WHEEL", "GRAIN", "PHYS", "NOISE",
+  "SLICE", "DRUM", "ADPCM", "SAMPLE"];   /* (Topo: TOPO in SAMPLE's place, SAMPLE last) */
 function engineOrder(names) {
   const rank = (n) => { const k = ENGINE_ORDER.indexOf(n); return k < 0 ? ENGINE_ORDER.length : k; };
   return (names || []).map((n, i) => i).filter((i) => names[i] !== "-")
