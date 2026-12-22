@@ -58,7 +58,7 @@ static void topo_note_on(track_t *t, voice_t *v)
     v->s[6] = t->p[P_E0] == TM_ORGAN ? 220 : 0;                 /* ORGAN: the key click, 5 ms; NOISE / CHOIR: filter state */
     if (!v->s[7])
         v->s[7] = 0x2468ACE + (int32_t)v->age;                  /* noise state */
-    v->ph[1] = v->ph[0] + 0x2000000u;
+    v->ph[1] = v->ph[0] + (1u << 25);
 }
 
 /* a one-pole low-pass of x into *s, coefficient a Q15 */
