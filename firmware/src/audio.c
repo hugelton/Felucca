@@ -12,6 +12,12 @@
 
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
 
+/* TOPO: the drone engine and its state, here with the audio that runs it (ui_draw.c reads them; felucca.c includes
+ * this before the UI files). Kept in audio.c so the host tests that include audio.c build it too. */
+#include "drone_dsp.c"
+static TopoDroneDSP topo_dsp;
+static int topo_initialized = 0;
+
 /* TOPO scratch buffers (split float L/R for topo_dsp_process_block) */
 #ifndef TOPO_MAX_CTL_FRAMES
 #define TOPO_MAX_CTL_FRAMES 256u
@@ -197,7 +203,7 @@ static void audio_init(void)                   /* codec and ALNK0 bring-up (fm1_
         abuf[i] = 0;
 
     if (!topo_initialized) {
-        float initial_bpm = (song.bpm > 30.0f) ? song.bpm : 90.0f;
+        float initial_bpm = (song.g[G_BPM] > 30) ? (float)song.g[G_BPM] : 90.0f;   /* (song_t keeps the tempo in g[G_BPM]) */
         topo_dsp_init(&topo_dsp, (float)FS, initial_bpm);
         topo_initialized = 1;
     }

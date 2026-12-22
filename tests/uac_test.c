@@ -38,7 +38,11 @@
 #define FELUCCA_CDC T_CDC
 #define FELUCCA_UAC 1
 static void fm1_delay_ms(uint32_t ms) { (void)ms; }
-static uint32_t fm1_ticks(void) { return 0u; }
+/* felucca-bsp 34a15b9: the USB audio loop reads the FM-1's clock (chip/usb.c FELUCCA_UAC_CLOCK, UA_TPF ticks an I2S
+ * frame): here the simulated time at the simulated I2S rate, so a fast or slow fs_dev is seen as on the device */
+static uint64_t now_ns;
+static double fs_dev = 44117.6;                       /* the I2S rate (DAC_TICKS: 24 MHz / 544) */
+static uint32_t fm1_ticks(void) { return (uint32_t)(uint64_t)((double)now_ns * fs_dev * 544.0 / 1e9); }
 #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"   /* SIE register macros (never touched here) */
 #include "../firmware/bsp/chip/usb.c"
 
@@ -197,7 +201,6 @@ static void test_descriptors(void)
 /* time in ns. The producer renders HALF_FRAMES frames at FS_DEV, a render taking `rend` ns in
  * HALF_FRAMES / 32 blocks of 32 (the samples count up: L = n, R = ~n, so the order can be checked); the consumer
  * takes one packet per ms. */
-static double fs_dev = 44117.6;                       /* the I2S rate (DAC_TICKS: 24 MHz / 544) */
 #define FS_DEV fs_dev
 static uint32_t prod_n, cons_n, cons_bad, cons_rep, cons_zero, sizes[64], npk;
 static uint32_t last_frame;
@@ -249,7 +252,7 @@ static void take_packet(void)
 
 static void on_prime(void);
 /* run for `ms`; renders take `rend_ns` (or vary with the load when 0); consumer / producer can be paused */
-static uint64_t now_ns, next_half, next_pkt;
+static uint64_t next_half, next_pkt;
 static uint32_t blocks_left;
 static uint64_t next_block, rend_len;
 static uint32_t lcg = 12345;
@@ -757,14 +760,16 @@ static void test_ring48(void)
     check(s, bad48 == 0 && uac.underruns + uac.overruns == base_p);
     snprintf(s, sizeof s, "  fill at render start %u..%u (band %u..%u), adj up %u down %u (I2S %.1f Hz: fast)",
              uac.fill_lo, uac.fill_hi, UA_LO48, UA_HI48, uac.adj_up, uac.adj_down, FS_DEV);
-    check(s, uac.fill_lo >= UA_MAXF && uac.fill_hi + UA_REND48 <= UA_N && uac.adj_up >= uac.adj_down);
+    check(s, uac.fill_lo >= UA_MAXF && uac.fill_hi + UA_REND48 <= UA_N && uac.adj_up >= uac.adj_down);   /* (felucca-bsp 34a15b9: the loop follows the clock; 44117.6 Hz is its nominal, UA_TPF) */
     for (i = 0; i < 1000u; i++)
         run(1, REND_MAX, 1, 1);
     snprintf(s, sizeof s, "  1000 packets, %.1f ms renders: no glitch", REND_MAX / 1e6);
     check(s, bad48 == 0 && uac.underruns + uac.overruns == base_p);
 
     /* a slow I2S clock: the ring drains, packets one frame shorter now and then */
-    fs_dev = 44085.0;
+    /* 200 ppm slow (felucca-bsp 34a15b9's loop follows the clock, +-630 ppm at most): the packets follow it, the mean
+     * below the nominal 48.0192 (48 kHz x 44117.6 / 44100) by about that much */
+    fs_dev = 44117.6 * (1.0 - 200e-6);
     uac_stream(1);
     uac.flowing = 1;
     run(1000, 0, 1, 1);
@@ -779,7 +784,7 @@ static void test_ring48(void)
     mean = (double)sum / npk;
     snprintf(s, sizeof s, "48 kHz, I2S %.0f Hz (slow): mean %.4f, adj up %u down %u, no glitch", FS_DEV, mean,
              uac.adj_up, uac.adj_down);
-    check(s, mean < 48.0 && mean > 47.95 && uac.adj_down >= uac.adj_up && bad48 == 0 &&
+    check(s, mean < 48.0192 * (1.0 - 100e-6) && mean > 47.95 && uac.adj_down > uac.adj_up && bad48 == 0 &&
                  uac.underruns + uac.overruns == base_p);
     fs_dev = 44117.6;
 

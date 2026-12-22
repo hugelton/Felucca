@@ -5,6 +5,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# GitHub Pages (the "browser" job): Settings > Pages > Build and deployment > Source: GitHub Actions, once
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
 jobs:
   host-check:
     runs-on: ubuntu-latest
@@ -47,6 +57,7 @@ jobs:
 
           python3 tools/gen_aa_font.py build/gen/ui_fonts.h --preset inter-tight
           for uigen in \
+            "tools/gen_adpcm.py:build/gen/felucca_adpcm.h" \
             "tools/gen_aa_icons.py:build/gen/ui_icons.h" \
             "tools/gen_aa_keycaps.py:build/gen/ui_keycaps.h" \
             "tools/gen_ui_palettes.py:build/gen/ui_palettes.h"; do
@@ -67,6 +78,26 @@ jobs:
             CFLAGS="-Ibuild/gen -Ifirmware/src ${CFLAGS:-}" ./tests/run_tests.sh
           fi
 
+      # The browser emulator (web/emu: the firmware compiled to WebAssembly, an on-screen FM-1), built even when a test
+      # failed, so the page stays playable while tests are being fixed. Published by the "browser" job below.
+      - name: Setup Emscripten
+        if: always()
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Build the browser emulator
+        if: always()
+        run: |
+          [ -f build/gen/felucca_tables.h ] || { echo "no build/gen: header generation failed above"; exit 1; }
+          web/emu/build.sh
+
+      - name: Package the emulator for GitHub Pages
+        if: always()
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/emu
+
       - name: Upload generated outputs (if any)
         if: always()
         uses: actions/upload-artifact@v4
@@ -76,3 +107,55 @@ jobs:
             build/gen/**
             build/emu/**
           if-no-files-found: ignore
+
+  # The FM-1 firmware itself (BUILDING.md): JieLi's Linux toolchain and three files of the AC79 SDK. The installable
+  # package is uploaded as the "topo-firmware" artifact; install it with tools/fm1_install.py (pip install mido
+  # python-rtmidi).
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install font/icon rasterization deps
+        run: pip install --upgrade pip Pillow fonttools
+
+      - name: JieLi toolchain and AC79 SDK
+        run: |
+          tools/get_toolchain.sh "$HOME/.jieli"
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+            https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$HOME/fw-AC79_AIoT_SDK"
+
+      - name: Build
+        run: |
+          export JIELI_TOOLCHAIN="$HOME/.jieli/toolchain" AC79_SDK="$HOME/fw-AC79_AIoT_SDK"
+          python3 tools/build.py
+
+      - name: Upload the firmware package
+        uses: actions/upload-artifact@v4
+        with:
+          name: topo-firmware
+          path: |
+            build/felucca.fwsc
+            build/felucca.bin
+          if-no-files-found: error
+
+  # Publishes the browser emulator built by host-check to https://apelley42-blip.github.io/Topo/
+  browser:
+    needs: host-check
+    if: always() && needs.host-check.result != 'cancelled'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
