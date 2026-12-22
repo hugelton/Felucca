@@ -90,7 +90,7 @@ jobs:
         if: always()
         run: |
           [ -f build/gen/felucca_tables.h ] || { echo "no build/gen: header generation failed above"; exit 1; }
-          web/emu/build.sh
+          bash web/emu/build.sh
 
       - name: Package the emulator for GitHub Pages
         if: always()
