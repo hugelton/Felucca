@@ -2441,8 +2441,8 @@ function enumShown(d) {
 /* the order the device shows its engines in (src/engines.c ENGINE_ORDER): the lists here follow it, the protocol keeps
    the engine numbers. engineOrder(names): the indices of names in that order, "-" (a reserved number) left out; a name
    the list does not know (another firmware) follows in index order */
-const ENGINE_ORDER = ["ANALOG", "FM6", "DIGITAL", "PHASE", "LOFI", "TOPO", "VOICE", "TRIO", "WHEEL", "GRAIN", "PHYS", "NOISE",
-  "SLICE", "DRUM", "ADPCM", "SAMPLE"];   /* (Topo: TOPO in SAMPLE's place, SAMPLE last) */
+const ENGINE_ORDER = ["TOPO", "GRAIN", "PHYS", "ANALOG", "FM6", "DIGITAL", "PHASE", "VOICE", "TRIO", "WHEEL", "NOISE", "LOFI",
+  "SLICE", "DRUM", "ADPCM", "SAMPLE"];   /* (Topo: the ambient engines first, DRUM and SAMPLE at the back) */
 function engineOrder(names) {
   const rank = (n) => { const k = ENGINE_ORDER.indexOf(n); return k < 0 ? ENGINE_ORDER.length : k; };
   return (names || []).map((n, i) => i).filter((i) => names[i] !== "-")

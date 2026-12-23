@@ -40,6 +40,8 @@ static const uint8_t ED_MENU[][2] = {
     {MI_CPU2, 32},                                     /* 1.6.1, the second core (Discussion #141): 2ND CORE OFF / ON (BETA),
                                                         * SYSTEM, from the next power-on (a FELUCCA_CPU2=0 build: 0..31) */
 #endif
+    {MI_KHOLD, 33},                                    /* Topo: KEY HOLD OFF / ON, AUDIO (33: 32 stays 2ND CORE's) */
+    {MI_DRIFT, 34},                                    /* Topo: CHORD DRIFT OFF 30 S 1 MIN 2 MIN 5 MIN, AUDIO */
 };
 #define ED_MENU_N NELEM(ED_MENU)
 

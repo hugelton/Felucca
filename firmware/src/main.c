@@ -49,7 +49,7 @@ static void fm1_fault(const fm1_crash_t *c)
     fm1_reboot();
 }
 
-/* power-on: the parts with their default sounds (TRK_DEF); the sequencers empty */
+/* power-on: the parts with their default sounds (TRK_DEF; Topo: then the garden, topo_garden.c) */
 static void felucca_init(void)
 {
     uint32_t i;
@@ -73,6 +73,7 @@ static void felucca_init(void)
     }
     undo_depth--;
     song.sel = 0;
+    topo_garden();                            /* Topo: its own power-on project, the garden (topo_garden.c) */
     song.master_q12 = 2048;                   /* (the pot's level replaces it before the audio starts: master_boot) */
     ui.home = 1;
     ui.force = 1;

@@ -397,6 +397,10 @@ static inline uint32_t swing_step_len(const track_t *t, uint32_t base, uint32_t 
 /* ----------------------------------------------------------- system --- */
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")   /* slot store before the index update */
 static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIMER5 ISR in main.c) */
+static void garden_poll(void);   /* Topo: the garden, topo_garden.c (ui_input.c calls it each frame) */
+static void garden_loop_top(uint32_t i);   /* Topo: a garden loop's PROB presets advance (topo_garden.c) */
+static uint8_t garden_run;                /* Topo: the garden started the sequencer, and KEY HOLD is still on (topo_garden.c) */
+static int32_t garden_fine[NPART];         /* Topo: a garden part's detune, in v->fine's units (topo_garden.c), while it runs */
 /* boot-loop guard (main.c): two boots in a row that die in the first 30 s -> UBOOT */
 #define BOOTGUARD_MAGIC 0x42475244u
 struct { uint32_t magic, failed, pending; } bootguard __attribute__((section(".noinit")));

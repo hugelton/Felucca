@@ -1562,6 +1562,9 @@ static void ui_input(void)
             fm4_track(&trk[k]);
 #endif
     perf_latch_on = fx_latch & 1u;                      /* (MENU > FX LATCH; a settings load sets it too) */
+    kb_hold_on = (topo_prefs & (PREF_KEY_HOLD >> 24)) != 0u;   /* (Topo: MENU > AUDIO > KEY HOLD) */
+    kb_drift_sel = (uint8_t)topo_drift_get();           /* (.. CHORD DRIFT) */
+    garden_poll();                                      /* (Topo: the garden starts on a 20 s KEY HOLD, stops when it is off: topo_garden.c) */
     fx_map_sync();                                      /* (the FX layer's key map: ui_layer.c, a settings load too) */
     fx_usb_fixed = (ui_prefs & PREF_USB_FIXED) != 0u;   /* (MENU > USB LEVEL: fx.c, audio.c) */
     scope_mix = (ui_prefs2 & (PREF_SCOPE_MIX >> 16)) != 0u;   /* (MENU > SCOPE: fx.c, audio.c) */
@@ -1789,6 +1792,8 @@ static void ui_input(void)
                 break;                                  /* MIDI LEARN: clear / done (below) */
             if ((fm1_in.buttons & both) == both)
                 song.octave = 0;
+            else if (b == B_OCTDN && kb_held)            /* (Topo KEY HOLD: OCT- alone ends the held notes, */
+                kb_hold_drop = 1;                       /* the octave stays) */
             else
                 song.octave += b == B_OCTDN ? (song.octave > -3 ? -1 : 0) : (song.octave < 3 ? 1 : 0);
             break;

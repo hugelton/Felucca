@@ -156,17 +156,17 @@ async function editorMock() {
   await rq(E.req.upErase(31));
   prefs = await E.readDevicePreferences(rq, info, names, prefs);
   ok(!prefs.favorites[info.nengines][31] && !E.devicePresetRows(info, names, prefs).some((r) => r.user), "editor: erased slot disappears and loses star");
-  {   /* the lists in the device's order (engines.c ENGINE_ORDER): FM6 second, DRUM last, "-" never; the numbers stay */
+  {   /* the lists in the device's order (engines.c ENGINE_ORDER): Topo's, TOPO first, DRUM and SAMPLE last; "-" never; the numbers stay */
     const shown = E.engineOrder(info.engines).map((i) => info.engines[i]);
-    ok(shown.join() === "ANALOG,FM6,PHASE,LOFI,TOPO,VOICE,TRIO,WHEEL,GRAIN,PHYS,NOISE,SLICE,DRUM,SAMPLE" &&   /* (Topo) */
-       E.engineOrder(info.engines)[1] === 12 && E.engineOrder(info.engines)[12] === 10,
-       "editor: engines listed FM6 second, TOPO in SAMPLE's place, SAMPLE last (indices kept)");
+    ok(shown.join() === "TOPO,GRAIN,PHYS,ANALOG,FM6,PHASE,VOICE,TRIO,WHEEL,NOISE,LOFI,SLICE,DRUM,SAMPLE" &&   /* (Topo) */
+       E.engineOrder(info.engines)[0] === 14 && E.engineOrder(info.engines)[4] === 12 && E.engineOrder(info.engines)[12] === 10,
+       "editor: engines listed TOPO GRAIN PHYS first, DRUM then SAMPLE last (indices kept)");
     ok(E.engineOrder(["ANALOG", "X", "-", "DRUM", "FM6"]).join() === "0,4,3,1", "editor: an unknown engine follows the known ones");
     m.state.favorites[10][0] = m.state.favorites[12][0] = true;
     await rq(E.req.uiSet(3, 0));
     prefs = await E.readDevicePreferences(rq, info, names, prefs);
     const rows = E.devicePresetRows(info, names, prefs).filter((r) => !r.user), eng = [...new Set(rows.map((r) => r.engine))];
-    ok(eng[0] === 0 && eng[1] === 12 && eng[eng.length - 1] === 4, "editor: device presets in the device's engine order");   /* (Topo: SAMPLE last) */
+    ok(eng[0] === 14 && eng[1] === 8 && eng[eng.length - 1] === 4, "editor: device presets in the device's engine order");   /* (Topo: TOPO first, SAMPLE last) */
   }
   const none = await E.readDevicePreferences(() => { throw new Error("unexpected request"); }, { uiCaps: 0 }, []);
   ok(none === null, "editor: old firmware receives no unsupported preference requests");

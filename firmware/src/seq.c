@@ -37,6 +37,13 @@ static uint32_t kb_prev;
 static volatile uint8_t kb_boot_hold;    /* #137: set from power-on to the end of the splash (main.c): the keys sound nothing,
                                           * and one held across its end stays silent until it is let go and pressed again */
 static uint8_t kb_note[27], kb_trk[27];  /* per key: the note it started and on which track */
+/* Topo: MENU > AUDIO > KEY HOLD (ui.c topo_prefs). With it ON the FM-1's own keys keep their notes when let go
+ * (kb_held: the keys whose notes still sound, their kb_note / kb_trk / kb_chord kept), for drones. The next key
+ * pressed with no sounding key down starts a new chord (the held notes end first); keys pressed while one is down
+ * add to it. OFF, REC on the selected track (notes keep their real lengths), the DRUM grid, or OCT- alone
+ * (kb_hold_drop, ui_input.c) end the held notes. MIDI IN, the sequencer and the arp's own notes are as before */
+static volatile uint8_t kb_hold_on, kb_hold_drop;   /* main: the setting; OCT- pressed (the ISR clears it) */
+static volatile uint32_t kb_held;                   /* ISR: the keys whose notes are held (main reads it: OCT-) */
 static uint8_t in_key;                   /* the key (+ 1) whose notes go into input_on now (key_on), 0: none (MIDI IN) */
 static uint8_t kb_vel = 100;             /* 1.5.6 (#84): the keys' velocity (MENU > SELECT VEL, ui_input.c sel_play) */
 /* #191: where each track's held[i] came from, so the arp maps it again as it plays (arp_list: TRN, ROOT, SCALE, QNT as
@@ -808,13 +815,169 @@ static __attribute__((noinline)) void kb_lat(uint32_t k)
 }
 #endif
 
+/* Topo CHORD DRIFT (MENU > AUDIO, with KEY HOLD): while a chord is held and no key is down, every 30 s .. 5 min it moves
+ * to another chord of the track's scale (ROOT, SCALE; CHR: the major scale of ROOT), each note as little as it can: the
+ * lowest to the new chord's root, the others to its nearest tones, each tone taken before any is doubled. The next
+ * degree leans to the near, strong moves (a fourth or fifth, a third, a step). The idea is AMB-1's (Charles Vestal,
+ * MPL-2.0: its pad's drifting chord); the code is Topo's own */
+static volatile uint8_t kb_drift_sel;              /* main: CHORD DRIFT, 0 OFF, 1..4: 30 s, 1, 2, 5 min */
+static uint32_t kb_drift_n, kb_drift_rng = 0x2545F491u;
+static const uint32_t DRIFT_BLOCKS[5] = {0, 41344u, 82688u, 165375u, 413438u};   /* in CTL blocks (1378.125 a second) */
+
+static uint32_t kb_rnd(void)
+{
+    uint32_t x = kb_drift_rng;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return kb_drift_rng = x;
+}
+static int32_t pc_near(int32_t from, int32_t pc)   /* the note of pitch class pc nearest from (up on a tie) */
+{
+    int32_t d = ((pc - from) % 12 + 12) % 12;
+    return d <= 6 ? from + d : from + d - 12;
+}
+/* the next chord for the n distinct notes old[] (any order) on t's scale: new[] (same order), each in 12..115 */
+static void chord_lead(const track_t *t, const uint8_t *old, uint8_t *nw, uint32_t n)
+{
+    uint32_t mask = t->p[P_SCALE] ? scale_mask(t) : SCALE_MASK[1], i, j, ns = 0, lo = 0, d0 = 0, d, nt, tot = 0, pick;
+    int32_t root = t->p[P_ROOT], sc[12], pcs[4], w[12], used_tone[4] = {0, 0, 0, 0};
+    uint8_t done[16] = {0};
+    for (i = 0; i < 12u; i++)                          /* the scale's pitch classes, from ROOT up */
+        if ((mask >> i) & 1u)
+            sc[ns++] = (root + (int32_t)i) % 12;
+    for (i = 1; i < n; i++)
+        if (old[i] < old[lo])
+            lo = i;
+    for (i = 0, d = 12; i < ns; i++) {                 /* the bass's degree: its class, or the one below it */
+        uint32_t dd = (uint32_t)((old[lo] - sc[i]) % 12 + 12) % 12;
+        if (dd < d) { d = dd; d0 = i; }
+    }
+    for (i = 0; i < ns; i++) {                         /* the next degree: fourths, fifths and thirds first, then steps */
+        int32_t s = (int32_t)((i + ns - d0) % ns);
+        if (s > (int32_t)ns / 2) s -= (int32_t)ns;
+        s = s < 0 ? -s : s;
+        w[i] = !s ? 0 : s == 1 ? 2 : s <= 3 ? 3 : 1;
+        tot += (uint32_t)w[i];
+    }
+    pick = kb_rnd() % (tot ? tot : 1u);
+    for (d = 0; d + 1u < ns && pick >= (uint32_t)w[d]; d++)
+        pick -= (uint32_t)w[d];
+    nt = n >= 4u && ns >= 7u ? 4u : 3u;                /* a triad; a seventh under four or more notes */
+    for (i = 0; i < nt; i++)
+        pcs[i] = sc[(d + 2u * i) % ns];
+    nw[lo] = (uint8_t)clamp(pc_near(old[lo], pcs[0]), 12, 115);   /* the bass to the root */
+    done[lo] = 1;
+    used_tone[0] = 1;
+    for (j = 1; j < n; j++) {                          /* then the others, lowest first: the tones not yet taken first */
+        uint32_t q, k, m, bk = n, bt = 0;
+        int32_t best = 0, bc = 1 << 20;
+        for (q = 0; q < n; q++)
+            if (!done[q] && (bk == n || old[q] < old[bk]))
+                bk = q;
+        for (k = 0; k < nt; k++) {
+            int32_t c0 = pc_near(old[bk], pcs[k]);
+            for (m = 0; m < 2u; m++) {                 /* that tone nearest, and an octave the other side */
+                int32_t c = m ? (c0 > old[bk] ? c0 - 12 : c0 + 12) : c0, cost;
+                uint32_t clash = 0;
+                for (q = 0; q < n; q++)
+                    clash |= done[q] && nw[q] == c;
+                cost = (c > old[bk] ? c - old[bk] : old[bk] - c) + (used_tone[k] ? 8 : 0) + (clash ? 1000 : 0) +
+                       (c < 12 || c > 115 ? 1000 : 0);
+                if (cost < bc) {
+                    bc = cost;
+                    best = c;
+                    bt = k;
+                }
+            }
+        }
+        nw[bk] = (uint8_t)clamp(best, 12, 115);
+        used_tone[bt] = 1;
+        done[bk] = 1;
+    }
+}
+
+/* the held chord moves (noinline: out of keyboard_block, the audio ISR): the notes that change end, then the new
+ * ones start (no two at once on one note); the keys keep their new notes (a later release or chord ends them) */
+static __attribute__((noinline)) void kb_chord_drift(void)
+{
+    uint8_t old[16], nw[16];
+    uint32_t n = 0, k, i, j, mc;
+    track_t *t = 0;
+    for (k = 0; k < 27u; k++) {
+        track_t *tk = &trk[kb_trk[k] % NTRK];
+        if (!((kb_held >> k) & 1u) || kb_note[k] == KB_SILENT)
+            continue;
+        if (!t)
+            t = tk;
+        if (tk != t)
+            continue;
+        for (i = 0; i < kb_chn[k]; i++) {
+            for (j = 0; j < n && old[j] != kb_chord[k][i]; j++)
+                ;
+            if (j == n && n < 16u)
+                old[n++] = kb_chord[k][i];
+        }
+    }
+    if (!t || !n)
+        return;
+    chord_lead(t, old, nw, n);
+    mc = trk_midi_ch(trk_index(t));
+    for (j = 0; j < n; j++)
+        if (nw[j] != old[j]) {
+            input_off(t, old[j]);
+            midi_out_event(0x08u | (0x80u | mc) << 8 | (uint32_t)old[j] << 16);
+        }
+    for (j = 0; j < n; j++)
+        if (nw[j] != old[j]) {
+            input_on(t, nw[j], kb_vel);
+            midi_out_event(0x09u | (0x90u | mc) << 8 | (uint32_t)nw[j] << 16 | (uint32_t)kb_vel << 24);
+        }
+    for (k = 0; k < 27u; k++)
+        if (((kb_held >> k) & 1u) && &trk[kb_trk[k] % NTRK] == t)
+            for (i = 0; i < kb_chn[k]; i++)
+                for (j = 0; j < n; j++)
+                    if (kb_chord[k][i] == old[j]) {
+                        kb_chord[k][i] = nw[j];
+                        break;
+                    }
+}
+
+/* Topo KEY HOLD: the held keys' notes end (noinline: out of keyboard_block's loop, the audio ISR) */
+static __attribute__((noinline)) void kb_hold_release(void)
+{
+    uint32_t k, h = kb_held;
+    kb_held = 0;
+    for (k = 0; h; k++, h >>= 1)
+        if ((h & 1u) && kb_note[k] != KB_SILENT)
+            key_off(k, &trk[kb_trk[k] % NTRK]);
+}
+/* .. whether a key other than k is down and sounding (a new key then adds to the chord) */
+static __attribute__((noinline)) int kb_sounding_down(uint32_t k, uint32_t cur)
+{
+    uint32_t j;
+    for (j = 0; j < 27u; j++)
+        if (j != k && ((cur >> j) & 1u) && ((kb_prev >> j) & 1u) && !((kb_layer >> j) & 1u) && kb_note[j] != KB_SILENT)
+            return 1;
+    return 0;
+}
+
 static void keyboard_block(void)
 {
     uint32_t cur = fm1_in.notes, ch, k;
-    uint32_t lay, fx, mute;
+    uint32_t lay, fx, mute, hold;
     ch = cur ^ kb_prev;                          /* keys also sound while entering steps */
     if (perf_remap)
         perf_key_remap();
+    hold = kb_hold_on && song.grid == 0u && !rec_on(&trk[song.sel % NTRK]);   /* (Topo KEY HOLD) */
+    if (kb_held && (!hold || kb_hold_drop))
+        kb_hold_release();
+    kb_hold_drop = 0;
+    if (hold && kb_held && kb_drift_sel && !cur) {     /* (Topo CHORD DRIFT: a held chord, no key down) */
+        if (++kb_drift_n >= DRIFT_BLOCKS[kb_drift_sel % 5u]) {
+            kb_drift_n = 0;
+            kb_chord_drift();
+        }
+    } else
+        kb_drift_n = 0;
     if (!ch)
         return;
     if (kb_boot_hold) {                           /* #137: under the splash; their release is silent too */
@@ -831,6 +994,11 @@ static void keyboard_block(void)
         if (!((ch >> k) & 1u))
             continue;
         if ((cur >> k) & 1u) {                    /* the selected track; the key-up goes to the same one */
+            if ((kb_held >> k) & 1u) {            /* (KEY HOLD: the key's held notes end before it plays again) */
+                kb_held &= ~(1u << k);
+                if (kb_note[k] != KB_SILENT)
+                    key_off(k, &trk[kb_trk[k] % NTRK]);
+            }
             kb_trk[k] = song.sel;
             if (kb_asleep) {                      /* (SCREEN OFF: the wake press is swallowed) */
                 kb_note[k] = KB_SILENT;
@@ -851,6 +1019,8 @@ static void keyboard_block(void)
                 kb_note[k] = (uint8_t)kb_map(&trk[kb_trk[k]], k);
             if (kb_note[k] == KB_SILENT)
                 continue;
+            if (hold && kb_held && !kb_sounding_down(k, cur))   /* (KEY HOLD: no key down, a new chord) */
+                kb_hold_release();
             key_on(k, &trk[kb_trk[k]]);
 #ifdef FM1_INPUT_LAT
             kb_lat(k);
@@ -863,6 +1033,10 @@ static void keyboard_block(void)
             }
             if (kb_note[k] == KB_SILENT)
                 continue;
+            if (hold) {                           /* (KEY HOLD: its notes go on sounding) */
+                kb_held |= 1u << k;
+                continue;
+            }
             key_off(k, &trk[kb_trk[k] % NTRK]);
         }
     }
@@ -1225,8 +1399,11 @@ static __attribute__((noinline)) void seq_nd_start(track_t *t, uint32_t period, 
  * recorded note held ties into it (not inlined: once a step, off the audio ISR's loop) */
 static __attribute__((noinline)) void seq_enter(track_t *t, uint32_t top, uint32_t len)
 {
-    if (!t->seq_idx)
+    if (!t->seq_idx) {
         t->cond_loop = (uint8_t)(top || t->cond_loop + 1u >= COND_LOOPS ? 0u : t->cond_loop + 1u);
+        if (!top)
+            garden_loop_top((uint32_t)(t - trk));  /* Topo: the garden's PROB presets move per loop (topo_garden.c) */
+    }
     rec_hold(t, t->seq_idx, len);
 }
 

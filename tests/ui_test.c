@@ -155,6 +155,7 @@ static struct { uint32_t stage; } felucca_dbg;
 #include "../firmware/src/ui_menu.c"
 #include "../firmware/src/ui_input.c"
 #include "../firmware/src/ui_layer.c"
+#include "../firmware/src/topo_garden.c"
 #include "../firmware/src/upreset.c"
 #include "../firmware/src/project.c"
 
@@ -1679,10 +1680,10 @@ static int test_menu_tabs(void)
             }
     }
     ui_prefs = 0;
-    bad += check("MENU tabs: DISPLAY CONTROL AUDIO MIDI SYSTEM (8 8 6 8 8 rows: 1.6.1 2ND CORE, a FELUCCA_CPU2=0 build SYSTEM 7; 1.8: CLEAR ALL; 1.5.5: SELECT, T1..T4 CHANNEL, AUTO SELECT, SCREEN WAKE), 1..8 each in a run, fit the page; tab gaps "
+    bad += check("MENU tabs: DISPLAY CONTROL AUDIO MIDI SYSTEM (8 8 8 8 8 rows: Topo KEY HOLD, CHORD DRIFT in AUDIO; 1.6.1 2ND CORE, a FELUCCA_CPU2=0 build SYSTEM 7; 1.8: CLEAR ALL; 1.5.5: SELECT, T1..T4 CHANNEL, AUTO SELECT, SCREEN WAKE), 1..8 each in a run, fit the page; tab gaps "
                  "constant (S, LARGE)",
                  ok && MTAB_COUNT == 5u && str_eq(MTAB_NAME[0], "DISPLAY") && str_eq(MTAB_NAME[MTAB_MIDI], "MIDI") &&
-                 mtab_rows(MTAB_DISPLAY) == 8u && MI_TAB[MI_HOME] == MTAB_DISPLAY && mtab_rows(MTAB_CONTROL) == 8u && MI_TAB[MI_SELECT] == MTAB_CONTROL && mtab_rows(MTAB_AUDIO) == 6u &&
+                 mtab_rows(MTAB_DISPLAY) == 8u && MI_TAB[MI_HOME] == MTAB_DISPLAY && mtab_rows(MTAB_CONTROL) == 8u && MI_TAB[MI_SELECT] == MTAB_CONTROL && mtab_rows(MTAB_AUDIO) == 8u && MI_TAB[MI_KHOLD] == MTAB_AUDIO && MI_TAB[MI_DRIFT] == MTAB_AUDIO &&
                  mtab_rows(MTAB_MIDI) == 8u && MI_TAB[MI_MFOLLOW] == MTAB_MIDI && MI_TAB[MI_SCRWAKE] == MTAB_MIDI && MI_SCRWAKE + 1u == MI_LCLEAR && MI_TAB[MI_LCLEAR] == MTAB_MIDI && MI_TAB[MI_TCH4] == MTAB_MIDI && mtab_rows(MTAB_SYSTEM) == 7u + FELUCCA_CPU2 && MI_TAB[MI_CLRALL] == MTAB_SYSTEM && !menu_valued(MI_CLRALL) &&
 #if FELUCCA_CPU2
                  MI_TAB[MI_CPU2] == MTAB_SYSTEM &&
@@ -2551,15 +2552,17 @@ static int test_chain(void)
         press(B_OCTDN);
         ok &= !ui.confirm && chain_config.count && step_on(&trk[1].step[0]);
         ui.menu = 1; ui.menu_sel = MI_CLRALL; press(B_OCTUP); press(B_OCTUP);
-        ok &= !ui.confirm && !chain_config.count && song.g[G_BPM] == GP[G_BPM].def && msg_is("ALL CLEARED") &&
+        ok &= !ui.confirm && !chain_config.count && song.g[G_BPM] == 72 && msg_is("ALL CLEARED") &&
               proj_cur == PROJ_NO_SLOT && !proj_name[0];
+        ok &= trk[0].eng_req == ENGI_TOPO && !garden_loaded && !garden_run && !song.playing;   /* (Topo: the drone alone, topo_garden.c) */
         for (k = 0; k < NTRK; k++) {
-            uint32_t i;
-            ok &= !motion_count(&trk[k]) && trk[k].eng_req == trk_def_engine(k);
+            uint32_t i, on = 0;
+            ok &= !motion_count(&trk[k]);
             for (i = 0; i < NSTEP; i++)
-                ok &= !step_on(&trk[k].step[i]);
+                on += step_on(&trk[k].step[i]) && trk[k].step[i].time == ST_NOTE;
+            ok &= k != 0u || on == 0u;
         }
-        bad += check("#266 MENU > SYSTEM > CLEAR ALL asks, OCT- keeps, OCT+ a new project (no steps, automation, song)", ok);
+        bad += check("#266 MENU > SYSTEM > CLEAR ALL asks, OCT- keeps, OCT+ a new project (Topo: the garden afresh; no automation, song)", ok);
     }
     {   /* 1.8: SEQ > STEP, EDIT clears the step: SAVE held puts it back */
         int ok = 1;
@@ -3299,9 +3302,11 @@ static int test_layer(void)
     key_up(white(10)); key_down(white(12)); frame();
     ok &= perf_held == PF_BIT(PF_RTHR) && (kb_layer >> white(12)) & 1u && !gates();   /* (1.5.1: D5 REV THROW) */
     key_up(white(12)); key_down(white(14)); frame();
-    ok &= !perf_held && (kb_layer >> white(14)) & 1u && !gates();
-    key_up(white(14)); btn_up(B_FX); frame();
-    bad += check("FX + G4 / A4: OCT UP / OCT DN held, silent, no MIDI; KNOB 4 turns; B4 FLANGER, D5 REV THROW, F5 nothing; FX let go: K4 0",
+    ok &= perf_held == PF_BIT(PF_RFRZ) && (kb_layer >> white(14)) & 1u && !gates();   /* (Topo: F5 REV FREEZE) */
+    key_up(white(14)); key_down(white(15)); frame();
+    ok &= !perf_held && (kb_layer >> white(15)) & 1u && !gates();
+    key_up(white(15)); btn_up(B_FX); frame();
+    bad += check("FX + G4 / A4: OCT UP / OCT DN held, silent, no MIDI; KNOB 4 turns; B4 FLANGER, D5 REV THROW, F5 REV FREEZE, G5 nothing; FX let go: K4 0",
                  ok && !perf_held && !ui.layer && !perf_k[3] && mo_w == mo);
     /* REVERB > TYPE (FX family, global): ROOM / SPRING / HALL on KNOB 1 (HALL at power-on since 1.2), kept by a
      * project */
@@ -3425,9 +3430,9 @@ static int test_layer(void)
         a = leds_at(0); b2 = leds_at(250);
         k = white(1);
         ok = ((a >> k) & 1u) && ((b2 >> k) & 1u);                    /* held: lit */
-        for (i = 0; i < 14u; i++)                                     /* the other effects (F3 .. E5): breathe */
+        for (i = 0; i < 15u; i++)                                     /* the other effects (F3 .. F5): breathe */
             ok &= i == 1u || ((a ^ b2) >> white(i)) & 1u;
-        for (i = 14; i < 16u; i++)                                    /* F5 G5: no effect, dark */
+        for (i = 15; i < 16u; i++)                                    /* G5: no effect, dark (Topo: F5 REV FREEZE) */
             ok &= !((a | b2) >> white(i) & 1u);
         ok &= ((a ^ b2) >> key_at(1, 0)) & 1u && !((a | b2) >> key_at(1, 4) & 1u);   /* a mute breathes, a spare black dark */
         song.g[G_BPM] = 72;
@@ -3437,7 +3442,7 @@ static int test_layer(void)
         song.g[G_BPM] = 120;
     }
     key_up(white(1)); btn_up(B_FX); frame();
-    bad += check("map LEDs: held lit, the 14 effects breathe (1.5.1: D5 E5 the throws), F5 G5 and a too-long REPEAT dark", ok);
+    bad += check("map LEDs: held lit, the 15 effects breathe (1.5.1: D5 E5 the throws; Topo: F5 REV FREEZE), G5 and a too-long REPEAT dark", ok);
     usb.config = 0;
     return bad;
 }
@@ -4108,13 +4113,13 @@ static int test_quick_layers(void)
     ok = TSEL->eng_req == 2u && TSEL->preset == 0u && ui.layer == LAYER_EDIT && sync_reload && !gates();
     key_up(white(eng_rank(2))); frame();
     key_down(white(1)); key_up(white(1)); frame();
-    ok &= TSEL->eng_req == ENGI_FM6;                    /* (G3: FM6, second in ENGINE_ORDER) */
+    ok &= TSEL->eng_req == eng_vis(1) && eng_vis(1) == 8u;   /* (G3: GRAIN, second in ENGINE_ORDER: Topo) */
     key_down(white(LY_INIT - 1u)); key_up(white(LY_INIT - 1u)); frame();
     ok &= TSEL->eng_req == ENGI_DRUM;                   /* (the last key: DRUM; ADPCM and SAMPLE, after it, have none) */
     ok &= !memcmp(TSEL->step, before.step, sizeof before.step) && TSEL->p[P_SLEN] == before.p[P_SLEN] &&
           TSEL->p[P_SLCR] == SL_STUT;
     btn_up(B_EDIT); frame();
-    bad += check("EDIT + white key n: the n-th engine shown (FM6 2nd, DRUM last), while playing; steps, LEN, SLICER stay", ok);
+    bad += check("EDIT + white key n: the n-th engine shown (Topo: GRAIN 2nd, DRUM last), while playing; steps, LEN, SLICER stay", ok);
     hold(B_SAVE);
     bad += check("  SAVE held: UNDO back to before the layer's loads, the steps untouched",
                  TSEL->eng_req == 0u && TSEL->preset == before.preset && !memcmp(TSEL->step, before.step, sizeof before.step));
@@ -4127,7 +4132,7 @@ static int test_quick_layers(void)
         ok &= eng_ok(TSEL->eng_req);
     }
     btn_up(B_EDIT); frame();
-    bad += check("  the first 13 engines in PRESETS order have their white keys from F3 (TOPO in SAMPLE's place; ADPCM, SAMPLE only with ENG; never DIGITAL)",
+    bad += check("  the first 13 engines in PRESETS order have their white keys from F3 (Topo: TOPO first; ADPCM, SAMPLE only with ENG; never DIGITAL)",
                  ok && a == LY_INIT && LY_INIT == NENG_SHOWN - FELUCCA_ADPCM - 1u);   /* (- 1: SAMPLE, Topo) */
     set_engine_of(TSEL, 0);
     lay_combo(B_EDIT, white(eng_rank(3))); key_up(white(eng_rank(3))); frame();
@@ -5120,10 +5125,11 @@ static int test_fm4_retired(void)
     }
     bad += check("PRESETS KNOB 2: the engines in order, DIGITAL skipped, back to the first",
                  seen == all && TSEL->eng_req == 0u && eng_step(0, 1) == ENGI_FM6 && eng_step(ENGI_FM6, 1) == 2u &&
-                 eng_step(ENGI_FM6, -1) == 0u && eng_step(0, -1) == 4u);   /* (Topo: SAMPLE last) */
+                 eng_step(ENGI_FM6, -1) == 0u && eng_step(0, -1) == 9u && eng_step(ENGI_TOPO, -1) == 4u &&
+                 eng_step(4, 1) == ENGI_TOPO);   /* (Topo: TOPO GRAIN PHYS ANALOG FM6 ..., SAMPLE last) */
     {   /* the display order (engines.c ENGINE_ORDER): every engine one can pick once; the PRESETS list follows it */
-        static const char *const ORDER[] = {"ANALOG", "FM6", "PHASE", "LOFI", "TOPO", "VOICE", "TRIO", "WHEEL", "GRAIN",
-                                            "PHYS", "NOISE", "SLICE", "DRUM",
+        static const char *const ORDER[] = {"TOPO", "GRAIN", "PHYS", "ANALOG", "FM6", "PHASE", "VOICE", "TRIO", "WHEEL",
+                                            "NOISE", "LOFI", "SLICE", "DRUM",
 #if FELUCCA_ADPCM
                                             "ADPCM",
 #endif
@@ -5143,7 +5149,7 @@ static int test_fm4_retired(void)
             last = e;
             r++;
         }
-        bad += check("engines shown ANALOG FM6 PHASE LOFI TOPO ... NOISE SLICE DRUM ADPCM SAMPLE (ENGINE_ORDER); PRESETS lists them so",
+        bad += check("engines shown TOPO GRAIN PHYS ANALOG FM6 ... LOFI SLICE DRUM ADPCM SAMPLE (Topo's ENGINE_ORDER); PRESETS lists them so",
                      ok && r == NENG_SHOWN);
     }
     /* a user preset stored with engine 1: kept as it is, it loads as FM6 with the converted patch */
@@ -7542,14 +7548,16 @@ static int test_fx_map(void)
     ok &= perf_map[10] == PF_RTHR && perf_held == PF_BIT(PF_RTHR) && msg_is("B4 REV THROW");
     turn(EN_PRESET, 1); keyboard_block();
     ok &= perf_map[10] == PF_ETHR && perf_held == PF_BIT(PF_ETHR) && msg_is("B4 ECHO THROW");
+    turn(EN_PRESET, 1); keyboard_block();               /* (Topo: REV FREEZE) */
+    ok &= perf_map[10] == PF_RFRZ && perf_held == PF_BIT(PF_RFRZ) && msg_is("B4 REV FREEZE");
     turn(EN_PRESET, 1); keyboard_block();               /* past the last: NONE */
     ok &= perf_map[10] == PF_N && !perf_held && msg_is("B4 NONE") && (kb_layer >> b4) & 1u;
     turn(EN_PRESET, 1); keyboard_block();               /* round: the first */
     ok &= perf_map[10] == PF_R8 && perf_held == PF_BIT(PF_R8);
-    turn(EN_PRESET, -1); turn(EN_PRESET, -1); turn(EN_PRESET, -1); turn(EN_PRESET, -1); keyboard_block();
+    turn(EN_PRESET, -1); turn(EN_PRESET, -1); turn(EN_PRESET, -1); turn(EN_PRESET, -1); turn(EN_PRESET, -1); keyboard_block();
     ok &= perf_map[10] == PF_PHS && perf_held == PF_BIT(PF_PHS) && lys.rp_dirty;
     ok &= (TSEL->preset | (uint32_t)TSEL->eng_req << 8) == snd && !gates();
-    bad += check("  FX + B4 held + PRESETS: PHASER, REV THROW, ECHO THROW, NONE, round to REPEAT 1/8 and back, each held at once; no sound load", ok);
+    bad += check("  FX + B4 held + PRESETS: PHASER, REV THROW, ECHO THROW, REV FREEZE, NONE, round to REPEAT 1/8 and back, each held at once; no sound load", ok);
     btn_down(B_EDIT); frame(); btn_up(B_EDIT); frame(); keyboard_block();
     ok = perf_map[10] == PF_FLG && perf_held == PF_BIT(PF_FLG) && msg_is("B4 FLANGER (DEF)") && ui.layer == LAYER_FX;
     bad += check("  EDIT with the key held: its default (FLANGER) back, the layer open", ok);
@@ -7602,8 +7610,8 @@ static int test_fx_map(void)
     bad += check("  locked (FX double tap): G3 held + PRESETS: REPEAT 1/32; EDIT: 1/16, the lock stays; no key: EDIT closes it", ok);
     {   /* the cells name what the keys hold: G3 "1/8" now, B4 FLNG */
         ok = str_eq(PF_CELL[perf_map[1]], "1/8") && str_eq(PF_CELL[perf_map[10]], "FLNG") && str_eq(PF_CELL[perf_map[12]], "VERB") &&
-             str_eq(PF_CELL[perf_map[13]], "ECHO") && perf_map[14] == PF_N;
-        bad += check("  the map's cells: G3 1/8 (remapped), B4 FLNG, D5 VERB, E5 ECHO (1.5.1's throws), F5 empty", ok);
+             str_eq(PF_CELL[perf_map[13]], "ECHO") && str_eq(PF_CELL[perf_map[14]], "INF") && perf_map[15] == PF_N;
+        bad += check("  the map's cells: G3 1/8 (remapped), B4 FLNG, D5 VERB, E5 ECHO (1.5.1's throws), F5 INF (Topo), G5 empty", ok);
     }
     memset(fx_keys, 0, 10);
     frame();
@@ -8023,6 +8031,202 @@ static void cin_beat(void)                       /* the audio until the count-in
     for (k = 0; k < 4000u && cin_left == left && seq_counting(); k++)
         events_block(CTL);
 }
+/* Topo: the garden (topo_garden.c), its power-on project: TOPO TAPE PD, GRAIN SHIMMER on 13 quarter notes, TOPO LOW
+ * ANCHOR on 23, PHYS KALIMBA on 17 eighth notes; no drums; 72 BPM; each pattern a default (not the user's) */
+static int test_garden(void)
+{
+    int bad = 0, ok;
+    uint32_t i, k, notes = 0;
+    ui_power_on();
+    topo_garden();
+    ok = trk[0].eng_req == ENGI_TOPO && str_eq(ENGINES[ENGI_TOPO]->presets[trk[0].preset].name, "TAPE PD") &&
+         !song.playing && song.g[G_BPM] == 72;
+    for (k = 0; k < NSTEP; k++)
+        ok &= trk[0].step[k].time != ST_NOTE;
+    bad += check("Topo garden at power-on: the TOPO drone alone, silent, transport stopped, 72 BPM", ok);
+    garden_start();                                    /* (KEY HOLD held 20 s: the generative parts, the sequencer) */
+    ok = trk[0].eng_req == ENGI_TOPO && str_eq(ENGINES[ENGI_TOPO]->presets[trk[0].preset].name, "TAPE PD") &&
+         trk[1].eng_req == 8u && str_eq(ENGINES[8]->presets[trk[1].preset].name, "SHIMMER") &&
+         trk[2].eng_req == ENGI_TOPO && str_eq(ENGINES[ENGI_TOPO]->presets[trk[2].preset].name, "LOW ANCHOR") &&
+         trk[3].eng_req == ENGI_PHYS && str_eq(ENGINES[ENGI_PHYS]->presets[trk[3].preset].name, "KALIMBA");
+    for (i = 0; i < NTRK; i++)
+        ok &= trk[i].engine == trk[i].eng_req && !drum_track(&trk[i]) && pat_sig[i] == steps_sig(&trk[i]);
+    ok &= trk[1].p[P_SLEN] == 13 && trk[2].p[P_SLEN] == 23 && trk[3].p[P_SLEN] == 17 && trk[1].p[P_SDIV] == 0 &&
+          trk[3].p[P_SDIV] == 1 && song.g[G_BPM] == 72 && song.sel == 0u;
+    for (i = 0; i < NTRK; i++)
+        for (k = 0; k < NSTEP; k++)
+            notes += trk[i].step[k].time == ST_NOTE;
+    ok &= notes == 11u && trk[2].step[0].note[0] == 36u && trk[2].step[1].time == ST_TIE && trk[1].step[0].probability == 80u &&
+          step_ratchet(&trk[1].step[9]) == 3u && step_ratchet(&trk[3].step[3]) == 2u && step_ratchet(&trk[2].step[0]) == 1u;
+    ok &= garden_fine[1] == 7 * 2367 / 1000 && garden_fine[2] == -4 * 2367 / 1000 && garden_fine[0] == 0;
+    garden_loop_top(1);                                /* (a loop: SHIMMER's first note 80 -> 95, then 65, then 80) */
+    ok &= trk[1].step[0].probability == 95u;
+    garden_loop_top(1);
+    ok &= trk[1].step[0].probability == 65u && trk[2].step[0].probability == 0u;
+    garden_loop_top(1);
+    ok &= trk[1].step[0].probability == 80u;
+    bad += check("Topo garden: TOPO TAPE PD, GRAIN SHIMMER (13), TOPO LOW ANCHOR (23), PHYS KALIMBA (17 x 1/8), no drums, 72 BPM", ok);
+    seq_start();                                       /* (PLAY: every part from its step 1) */
+    for (i = 0; i < 400u; i++)
+        events_block(CTL);
+    ok = 1;
+    for (i = 1; i < NTRK; i++) {
+        uint32_t g = 0;
+        for (k = 0; k < NVOICE; k++)
+            g += trk[i].v[k].active != 0;
+        ok &= g > 0u || trk[i].step[0].probability;     /* (step 1 always plays on LOW ANCHOR; the others: by PROB) */
+    }
+    seq_stop();
+    bad += check("  PLAY: the garden's parts play from step 1 (LOW ANCHOR's root at once)", ok);
+    /* the gate: KEY HOLD latched and keys held 20 s starts the garden; KEY HOLD off stops it */
+    topo_garden();
+    kb_hold_on = 1; kb_held = 1; fm1_ms = 1000u;
+    garden_poll();
+    fm1_ms = 20000u;
+    garden_poll();
+    ok = !garden_run;
+    fm1_ms = 21001u;
+    garden_poll();
+    ok &= garden_run && song.playing;
+    kb_hold_on = 0;
+    garden_poll();
+    ok &= !garden_run && !song.playing;
+    kb_held = 0;
+    bad += check("Topo garden gate: starts after 20 s of KEY HOLD with keys held, stops when KEY HOLD is off", ok);
+    return bad;
+}
+
+/* Topo: MENU > AUDIO > KEY HOLD (seq.c kb_hold_*): the keys' notes sound on when let go; a key pressed with none down
+ * starts a new chord, one pressed while one is down adds to it; OCT- alone ends them (the octave stays); OFF, REC and
+ * a CHRD chord leave nothing hanging */
+static void kh_keys(uint32_t m) { fm1_in.notes = host_notes = m; events_block(CTL); }
+static uint32_t kh_n(const track_t *t)               /* the notes the track's keys hold: gated voices, + any queued */
+{
+    uint32_t i, n = t->xp_n;
+    for (i = 0; i < NVOICE; i++)
+        n += t->v[i].gate != 0;
+    return n;
+}
+static int test_key_hold(void)
+{
+    int bad = 0, ok;
+    track_t *t;
+    int8_t oct;
+    ui_power_on();
+    frame();
+    t = &trk[song.sel % NTRK];
+    t->p[P_VOICE] = V_POLY;                                /* (a chord: POLY) */
+    ok = str_eq(MI_NAME[MI_KHOLD], "KEY HOLD") && MI_TAB[MI_KHOLD] == MTAB_AUDIO && menu_get(MI_KHOLD) == 0u && !kb_hold_on;
+    kh_keys(1u << 7); kh_keys(0);
+    ok &= kh_n(t) == 0u;                                  /* (OFF: as before) */
+    menu_put(MI_KHOLD, 1);
+    frame();
+    ok &= menu_get(MI_KHOLD) == 1u && (topo_prefs & 1u) && kb_hold_on;
+    {
+        persist_t p;
+        settings_export(&p);
+        topo_prefs = 0;
+        ok &= settings_import(&p, (int)sizeof p) == 1 && (topo_prefs & 1u);   /* (saved with the settings) */
+        frame();
+        ok &= kb_hold_on;
+    }
+    bad += check("Topo KEY HOLD: MENU > AUDIO, OFF by default (a key's note ends when let go), ON from the menu", ok);
+    kh_keys((1u << 7) | (1u << 11)); kh_keys(0);
+    ok = kh_n(t) == 2u && kb_held == ((1u << 7) | (1u << 11));
+    bad += check("  ON: two keys let go, their notes sound on", ok);
+    kh_keys(1u << 14);
+    ok = kh_n(t) == 1u && kb_held == 0u;
+    kh_keys((1u << 14) | (1u << 16));
+    ok &= kh_n(t) == 2u;
+    kh_keys(0);
+    ok &= kh_n(t) == 2u && kb_held == ((1u << 14) | (1u << 16));
+    bad += check("  a key with none down: a new chord (the held notes end); one pressed while one is down adds", ok);
+    kh_keys(1u << 14); kh_keys(0);
+    ok = kh_n(t) == 1u && kb_held == (1u << 14);
+    bad += check("  a held key pressed again alone: its note alone (nothing doubled)", ok);
+    oct = song.octave;
+    press(B_OCTDN);
+    events_block(CTL);
+    ok = kh_n(t) == 0u && !kb_held && song.octave == oct;
+    press(B_OCTDN);
+    ok &= song.octave == oct - 1;                          /* (nothing held: OCT- as before) */
+    song.octave = oct;
+    bad += check("  OCT- alone: the held notes end, the octave stays (none held: OCT- steps the octave)", ok);
+    kh_keys(1u << 7); kh_keys(0);
+    menu_put(MI_KHOLD, 0);
+    frame();
+    events_block(CTL);
+    ok = kh_n(t) == 0u && !kb_held;
+    bad += check("  OFF: the held notes end", ok);
+    menu_put(MI_KHOLD, 1);
+    frame();
+    song.rec = 1u << (song.sel % NTRK);
+    song.playing = 1;
+    kh_keys(1u << 7); kh_keys(0);
+    ok = kh_n(t) == 0u && !kb_held;
+    song.rec = 0; song.playing = 0;
+    transport_req = 0;
+    bad += check("  REC on the selected track, playing: as OFF (the notes keep their lengths)", ok);
+    t->p[P_CHRD] = CH_MAJ;
+    kh_keys(1u << 7); kh_keys(0);
+    ok = kh_n(t) == 3u && kb_held == (1u << 7);
+    kh_keys(1u << 11); kh_keys(0);
+    ok &= kh_n(t) == 3u;
+    press(B_OCTDN);
+    events_block(CTL);
+    ok &= kh_n(t) == 0u && !kb_held;
+    t->p[P_CHRD] = CH_OFF;
+    bad += check("  CHRD MAJ: a key holds its chord, the next replaces it, OCT- ends all (nothing hanging)", ok);
+    {   /* CHORD DRIFT: the held chord moves on the scale, the nearest way; nothing doubled or left hanging */
+        static const uint8_t C[4] = {48, 55, 64, 71};   /* C3 G3 E4 B4: Cmaj7 */
+        uint8_t nw[4], seen[12];
+        uint32_t r, q, moved = 0, far = 0, inscale = 1, distinct = 1, kept4 = 1;
+        t->p[P_SCALE] = 1; t->p[P_ROOT] = 0;           /* (C major) */
+        for (r = 0; r < 200u; r++) {
+            uint32_t k2, m = 0;
+            chord_lead(t, C, nw, 4);
+            for (q = 0; q < 12u; q++) seen[q] = 0;
+            for (q = 0; q < 4u; q++) {
+                int32_t dlt = (int32_t)nw[q] - C[q];
+                far |= dlt > 7 || dlt < -7;
+                moved |= nw[q] != C[q];
+                inscale &= (SCALE_MASK[1] >> (nw[q] % 12u)) & 1u;
+                for (k2 = 0; k2 < q; k2++) distinct &= nw[k2] != nw[q];
+                m += !seen[nw[q] % 12u]; seen[nw[q] % 12u] = 1;
+            }
+            kept4 &= m >= 3u;                           /* (at least the triad's three tones) */
+        }
+        ok = moved && !far && inscale && distinct && kept4;
+        bad += check("  CHORD DRIFT: a held Cmaj7 moves to chords of C major, each note at most a fifth, no note doubled", ok);
+        menu_put(MI_KHOLD, 1);
+        menu_put(MI_DRIFT, 1);
+        frame();
+        ok = menu_get(MI_DRIFT) == 1u && kb_drift_sel == 1u && str_eq(menu_vname(MI_DRIFT, 4), "5 MIN") && menu_n(MI_DRIFT) == 5u;
+        t->p[P_VOICE] = V_POLY;
+        kh_keys((1u << 0) | (1u << 7) | (1u << 11)); kh_keys(0);   /* F3 C4 E4 */
+        q = kh_n(t);
+        moved = (uint32_t)kb_chord[0][0] << 16 | (uint32_t)kb_chord[7][0] << 8 | kb_chord[11][0];
+        for (r = 0; r < 41300u; r++)                   /* not yet */
+            events_block(CTL);
+        ok &= moved == ((uint32_t)kb_chord[0][0] << 16 | (uint32_t)kb_chord[7][0] << 8 | kb_chord[11][0]);
+        for (r = 0; r < 44u; r++)                      /* 30 s */
+            events_block(CTL);
+        ok &= moved != ((uint32_t)kb_chord[0][0] << 16 | (uint32_t)kb_chord[7][0] << 8 | kb_chord[11][0]);
+        ok &= q == 3u && kh_n(t) == 3u && kb_held == ((1u << 0) | (1u << 7) | (1u << 11));
+        press(B_OCTDN);
+        events_block(CTL);
+        ok &= kh_n(t) == 0u && !kb_held;
+        menu_put(MI_DRIFT, 0);
+        frame();
+        ok &= !kb_drift_sel && !(topo_prefs & TOPO_DRIFT_MASK);
+        bad += check("  MENU > AUDIO > CHORD DRIFT OFF / 30 S / 1 / 2 / 5 MIN: after 30 s the chord moved, three notes still, OCT- ends them", ok);
+        t->p[P_SCALE] = 0;
+    }
+    menu_put(MI_KHOLD, 0);
+    frame();
+    return bad;
+}
+
 static int test_click_menu(void)
 {
     int bad = 0, ok;
@@ -8051,7 +8255,9 @@ static int test_click_menu(void)
     turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_COUNTIN;
     turn(EN_K4, 1); ok &= cin_bars == 1u;
     turn(EN_K4, 1); ok &= cin_bars == 2u;
-    turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_TUNE;     /* (1.2: TUNE, AUDIO's last) */
+    turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_TUNE;     /* (1.2: TUNE) */
+    turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_KHOLD;    /* (Topo: KEY HOLD) */
+    turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_DRIFT;    /* (Topo: CHORD DRIFT, AUDIO's last) */
     turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_LOWCUT;   /* (wraps within AUDIO) */
     press(B_HOME);
     ok &= !ui.menu;
@@ -9816,7 +10022,7 @@ static int test_edit_quick_actions(void)
     key_down(white(0)); frame(); key_up(white(0)); frame();
     ok = TSEL->eng_req == eng_vis(0) && !drum_mute[3] && eqa_count(TSEL) == 0u;
     a = leds_at(0); b2 = leds_at(250);
-    for (i = 0; i < 11u; i++)                         /* (ANALOG: no actions, the black keys dark and inert) */
+    for (i = 0; i < 11u; i++)                         /* (TOPO, first in Topo: no actions, the black keys dark and inert) */
         ok &= !(((a | b2) >> black(i)) & 1u);
     {
         track_t before = *TSEL;
@@ -10089,6 +10295,8 @@ int main(void)
     bad += test_knob_accel();
     bad += test_usb_level();
     bad += test_click_menu();
+    bad += test_key_hold();
+    bad += test_garden();
     bad += test_usb_serial();
     bad += test_bpm_lock();
     bad += test_large();

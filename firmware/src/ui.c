@@ -75,6 +75,15 @@ static uint32_t up_gen;                      /* bumped on every user bank change
  * only the panel wakes SCREEN OFF, as up to 1.5.1; 0, every older setting, = +MIDI, the default: a note-on too).
  * 1.5.6: bit 6 SELECT's second bit (#84: sel_mode). Bit 7 free */
 #define ui_prefs2 (favorites.factory[15][24])
+/* Topo: its own settings, a byte no engine uses (NOISE, engine 11, has far fewer than 232 presets; [30..31] hold TOPO's
+ * favourites, favorites.c), saved with the settings; 0 in every older setting = OFF. Bit 0: MENU > AUDIO > KEY HOLD ON
+ * (seq.c kb_hold_on) */
+#define topo_prefs (favorites.factory[11][29])
+#define PREF_TOPO 0xFF000000u                  /* (menu_items.c MENU_FLAGS: a bit of topo_prefs, << 24) */
+#define PREF_KEY_HOLD (0x01u << 24)
+#define TOPO_DRIFT_SH 1u                       /* bits 1..3: MENU > AUDIO > CHORD DRIFT, 0 OFF, 1..4 30 S 1 2 5 MIN (seq.c) */
+#define TOPO_DRIFT_MASK (7u << TOPO_DRIFT_SH)
+#define topo_drift_get() ((((uint32_t)topo_prefs & TOPO_DRIFT_MASK) >> TOPO_DRIFT_SH) % 5u)
 #define PREF_X 0xFF0000u                       /* (menu_items.c MENU_FLAGS: a bit of ui_prefs2, << 16) */
 #define PREF_SCOPE_MIX (0x01u << 16)
 #define PREF_PREVIEW (0x02u << 16)

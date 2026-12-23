@@ -11,7 +11,9 @@
  * EDIT 1 (TOPO): MODE DTN WARB CUT; EDIT 2 (TAPE): DRFT TONE SUB HISS. KNOB 1..4: MODE DTN WARB CUT.
  * Each MODE has a sound of its own (topo_render): ORGAN drawbars and a key click, steady and unfiltered; GLASS an
  * FM bell; STRNG three spread saws (a string machine); CHOIR a voice through three vowel formants; BRASS a filter
- * that opens with the swell; NOISE wind through a resonant band-pass. TONE is each MODE's own character control. */
+ * that opens with the swell; NOISE wind through a resonant band-pass. TONE is each MODE's own character control.
+ * DRFT also makes the voices breathe (above 32): each swells and fades on its own slow cycle, so a held chord forms and
+ * dissolves (the idea from AMB-1's pad, Charles Vestal, MPL-2.0; no code from it here). */
 
 static const char *const N_TOPO_MODE[] = {"PD", "ORGAN", "TRI", "GLASS", "SAWS", "NOISE",
                                           "BRASS", "OBPAD", "STRNG", "CHOIR", "SUB"};
@@ -92,17 +94,24 @@ static void topo_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     int32_t bpm = song.g[G_BPM] >= 30 ? song.g[G_BPM] : 90;
     int32_t chor = p[P_E4] * 258, flt = p[P_E3] * 258, warb = T->warb;
     int32_t tone = p[P_E5] * 258, sub = p[P_E6] * 258, hiss = p[P_E7] * 4;
-    int32_t dv, c16, cut, a, boost = 0, w16, ix, fq = 0, qq = 0, fv[3] = {0, 0, 0};
+    int32_t dv, c16, cut, a, boost = 0, w16, ix, fq = 0, qq = 0, fv[3] = {0, 0, 0}, breath;
     uint32_t inc, inc2, incs, incm, rate, ph0 = v->ph[0], ph1 = v->ph[1], ph2 = v->ph[2], ph3 = (uint32_t)v->s[5];
     int32_t s0 = v->s[0], s1 = v->s[1], s2 = v->s[2], s3 = v->s[3], b1 = v->s[6], nst = v->s[7], s5 = v->s[5];
     uint32_t r1 = 0, r2 = 0, filt = mode != TM_ORGAN && mode != TM_CHOIR && mode != TM_NOISE;   /* the 4-pole low-pass */
 
     /* the drift LFO, once a block: bar / 4 Hz x the slot's multiplier x (0.65 + 0.7 DRIFT) */
-    rate = (uint32_t)bpm * 3116u / 240u;                         /* bar Hz's block step (BPM / 240 Hz) */
+    rate = (uint32_t)bpm * 12985u;                               /* bar Hz's block step: BPM / 240 Hz x 2^32 x CTL / FS
+                                                                  * (3116494 a Hz; was 1000x too slow until Topo 1) */
     rate = (uint32_t)mulq15((int32_t)(rate >> 2), DRIFT_MULT[slot]) * 4u;
     rate = (uint32_t)mulq15((int32_t)(rate >> 2), 21299 + mulq15(chor, 22938)) * 4u;
-    v->s[4] = (int32_t)((uint32_t)v->s[4] + (rate > 47u ? rate : 47u));   /* at least 0.015 Hz */
+    v->s[4] = (int32_t)((uint32_t)v->s[4] + (rate > 46747u ? rate : 46747u));   /* at least 0.015 Hz */
     dv = osc_sine((uint32_t)v->s[4]);                            /* Q15 */
+    /* breathing (Topo, after AMB-1's pad): each voice swells and fades on its own drift cycle (the slots' rates differ,
+     * ~8..25 s), a quarter turn from its pitch drift; DRFT above 32 sets how deep (to -95 %, near silence), below it none */
+    {
+        int32_t bd = clamp((p[P_E4] - 32) * 345, 0, 31129);
+        breath = 32767 - mulq15(bd, 16384 - (osc_sine((uint32_t)v->s[4] + 0x40000000u) >> 1));
+    }
 
     /* pitch: the tape, the drift (3.5 cents x WARB) and the spread (DTN, 35 cents), on the note's pitch; ORGAN steady
      * (a quarter of the tape, no drift) */
@@ -237,7 +246,7 @@ static void topo_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
             x = topo_lp(&s3, topo_lp(&s2, topo_lp(&s1, topo_lp(&s0, x, a), a), a), a);
         if (hiss)
             x += mulq15((int32_t)(noise32(&nst) >> 17) - 16384, mulq15(hiss, warb));
-        out[i] += voice_amp(soft_knee(x, 20000), m, i) * 2;
+        out[i] += voice_amp(mulq15(soft_knee(x, 20000), breath), m, i) * 2;
     }
     v->ph[0] = ph0;
     v->ph[1] = ph1;

@@ -123,24 +123,26 @@ static const char *snd_missing(const track_t *t, uint32_t *code)
 /* the order the engines are shown in (PRESETS browsing and its ENG knob, the EDIT layer's keys, the editor's list):
  * engine indices, never DIGITAL's reserved 1 (with FELUCCA_FM4 it follows FM6). The indices stay as they are (the
  * stores and the protocol hold them); only this table orders them */
-static const uint8_t ENGINE_ORDER[NENG_SHOWN] = {
+static const uint8_t ENGINE_ORDER[NENG_SHOWN] = {   /* Topo: the ambient engines first, DRUM and SAMPLE at the back */
+    ENGI_TOPO,                   /* TOPO (Topo's drone engine) */
+    8, 9,                        /* GRAIN PHYS */
     0,                           /* ANALOG */
     12,                          /* FM6 */
 #if FELUCCA_FM4
     1,                           /* DIGITAL */
 #endif
-    2, 3,                        /* PHASE LOFI */
-    ENGI_TOPO,                   /* TOPO (Topo): SAMPLE's place on the EDIT layer's white keys (SAMPLE: last) */
-    5, 6, 7, 8, 9,               /* VOICE TRIO WHEEL GRAIN PHYS */
+    2,                           /* PHASE */
+    5, 6, 7,                     /* VOICE TRIO WHEEL */
     11,                          /* NOISE */
+    3,                           /* LOFI */
 #if FELUCCA_SLICE
     13,                          /* SLICE */
 #endif
-    10,                          /* DRUM */
+    10,                          /* DRUM: the EDIT layer's last white key (Topo: a KO II plays the drums) */
 #if FELUCCA_ADPCM
-    14,                          /* ADPCM (1.8): last, so the EDIT layer's white keys keep the 13 above (ui_layer.c LY_ENG_KEYS) */
+    14,                          /* ADPCM (1.8): after the keys (ui_layer.c LY_ENG_KEYS), PRESETS' ENG knob only */
 #endif
-    4,                           /* SAMPLE (Topo: last, PRESETS' ENG knob only; a KO II plays the samples) */
+    4,                           /* SAMPLE: last, PRESETS' ENG knob only */
 };
 
 /* the engines one can pick (engine 1 only with FELUCCA_FM4), in ENGINE_ORDER: eng_ok(e), the n-th of them

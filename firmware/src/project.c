@@ -1159,6 +1159,9 @@ static int project_new(void)
     proj_fm6_init(q);                                   /* (and the sum) */
     if (project_restore_runtime(q))
         return 1;
+#ifdef TOPO_GARDEN
+    topo_garden();                                      /* Topo: the new project is the garden (topo_garden.c) */
+#endif
     ui_message("ALL CLEARED");
     return 0;
 }

@@ -167,6 +167,7 @@ static void lcd_init(void) {}
 #include "../../firmware/src/ui_menu.c"
 #include "../../firmware/src/ui_input.c"
 #include "../../firmware/src/ui_layer.c"
+#include "../../firmware/src/topo_garden.c"    /* Topo: the garden, main.c felucca_init's power-on project */
 
 /* ------------------------------------------------------------ the flash --- */
 static uint32_t web_flash_writes;
