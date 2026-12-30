@@ -283,6 +283,8 @@ void fm1_cstart(void)
 #endif
     fm1_time_init();
     fm1_reset_reason();
+    fm1_vdc14_raise(7u);
+    fm1_sysvdd_raise(15u);
     p3 = fm1_boot.p3_rst;
     src = fm1_boot.rst_src;
     wdt = fm1_boot.wdt_con;
