@@ -34,59 +34,58 @@ static void draw_about_qr(int32_t x, int32_t y)
  * Mixed case here (long text); S throughout, the title in L. */
 #define MENU_DOC_H 196                                /* the document: screen rows 24..220 */
 enum { MC_TEXT, MC_TITLE, MC_URL };
-typedef struct { const char *text; uint8_t kind; } menu_credit_t;
-static const menu_credit_t MENU_CREDITS[] = {
-    {"H\xFCgelton Instruments", MC_TITLE},  /* Felucca's own: above; these are ours too */
-    {"Leo Kuroshita", MC_TEXT},
-    {"The DRUM engine: GPL-3.0", MC_TEXT},
-    {"The Sample Pack: CC0", MC_TEXT},
-    {"Felucca-Engines (ANALOG LOFI TRIO WHEEL NOISE PHASE): MIT", MC_TEXT},
-    {"Fukiai icon font: MIT", MC_TEXT},
-    {"https://github.com/hugelton", MC_URL},
-    {"", MC_TEXT},
-    {"FELUCCA-BSP", MC_TITLE},
-    {"The hardware layer: Leo Kuroshita, Charles Vestal, Kerem Kilic and others (its NOTICE) / MPL-2.0", MC_TEXT},
-    {"https://github.com/hugelton/felucca-bsp", MC_URL},
-    {"", MC_TEXT},
-    {"KLATTSCH", MC_TITLE},
-    {"Tony Gies / MIT", MC_TEXT},
-    {"https://github.com/tgies/klattsch", MC_URL},
-    {"", MC_TEXT},
+/* \1 = MC_TEXT, \2 = MC_TITLE, \3 = MC_URL; \0-separated, terminated by empty entry (\0\0) */
+static const char MENU_CREDITS[] =
+    "\2H\xFCgelton Instruments\0"   /* Felucca's own: above; these are ours too */
+    "\1Leo Kuroshita\0"
+    "\1The DRUM engine: GPL-3.0\0"
+    "\1The Sample Pack: CC0\0"
+    "\1Felucca-Engines (ANALOG LOFI TRIO WHEEL NOISE PHASE): MIT\0"
+    "\1Fukiai icon font: MIT\0"
+    "\3https://github.com/hugelton\0"
+    "\1\0"
+    "\2FELUCCA-BSP\0"
+    "\1The hardware layer: Leo Kuroshita, Charles Vestal, Kerem Kilic and others (its NOTICE) / MPL-2.0\0"
+    "\3https://github.com/hugelton/felucca-bsp\0"
+    "\1\0"
+    "\2KLATTSCH\0"
+    "\1Tony Gies / MIT\0"
+    "\3https://github.com/tgies/klattsch\0"
+    "\1\0"
 #if FELUCCA_ADPCM
-    {"ADPCM DSP", MC_TITLE},
-    {"Shay Green, ported by ugotworms / LGPL-2.1+", MC_TEXT},
-    {"", MC_TEXT},
+    "\2ADPCM DSP\0"
+    "\1Shay Green, ported by ugotworms / LGPL-2.1+\0"
+    "\1\0"
 #endif
-    {"DAISYSP", MC_TITLE},
-    {"Electrosmith, Emilie Gillet", MC_TEXT},
-    {"MIT", MC_TEXT},
-    {"https://github.com/electro-smith/DaisySP", MC_URL},
-    {"", MC_TEXT},
-    {"DEXED + MSFA", MC_TITLE},
-    {"Pascal Gauthier, Google Inc.", MC_TEXT},
-    {"msfa: Apache-2.0, Dexed: GPL-3.0", MC_TEXT},
-    {"https://github.com/asb2m10/dexed", MC_URL},
-    {"", MC_TEXT},
-    {"RINGS", MC_TITLE},
-    {"Emilie Gillet / MIT", MC_TEXT},
-    {"https://github.com/pichenettes/eurorack", MC_URL},
-    {"", MC_TEXT},
-    {"INTER TIGHT", MC_TITLE},
-    {"The Inter Project Authors", MC_TEXT},
-    {"SIL Open Font License 1.1", MC_TEXT},
-    {"https://github.com/rsms/inter-tight", MC_URL},
-    {"", MC_TEXT},
-    {"VSCO-2 CE + VCSL", MC_TITLE},
-    {"Versilian Studios / CC0 1.0", MC_TEXT},
-    {"https://github.com/sgossner/VSCO-2-CE", MC_URL},
-    {"https://github.com/sgossner/VCSL", MC_URL},
-    {"", MC_TEXT},
-    {"VOICE", MC_TITLE},
-    {"Dennis H. Klatt (1980)", MC_TEXT},
-    {"https://doi.org/10.1121/1.383940", MC_URL},
-    {"Hillenbrand, Getty, Clark and Wheeler (1995)", MC_TEXT},
-    {"https://doi.org/10.1121/1.411872", MC_URL},
-};
+    "\2DAISYSP\0"
+    "\1Electrosmith, Emilie Gillet\0"
+    "\1MIT\0"
+    "\3https://github.com/electro-smith/DaisySP\0"
+    "\1\0"
+    "\2DEXED + MSFA\0"
+    "\1Pascal Gauthier, Google Inc.\0"
+    "\1msfa: Apache-2.0, Dexed: GPL-3.0\0"
+    "\3https://github.com/asb2m10/dexed\0"
+    "\1\0"
+    "\2RINGS\0"
+    "\1Emilie Gillet / MIT\0"
+    "\3https://github.com/pichenettes/eurorack\0"
+    "\1\0"
+    "\2INTER TIGHT\0"
+    "\1The Inter Project Authors\0"
+    "\1SIL Open Font License 1.1\0"
+    "\3https://github.com/rsms/inter-tight\0"
+    "\1\0"
+    "\2VSCO-2 CE + VCSL\0"
+    "\1Versilian Studios / CC0 1.0\0"
+    "\3https://github.com/sgossner/VSCO-2-CE\0"
+    "\3https://github.com/sgossner/VCSL\0"
+    "\1\0"
+    "\2VOICE\0"
+    "\1Dennis H. Klatt (1980)\0"
+    "\3https://doi.org/10.1121/1.383940\0"
+    "\1Hillenbrand, Getty, Clark and Wheeler (1995)\0"
+    "\3https://doi.org/10.1121/1.411872\0";
 
 static int32_t menu_text(const char *s, int32_t y, uint16_t col, int draw)
 {
@@ -120,7 +119,7 @@ static int32_t menu_text(const char *s, int32_t y, uint16_t col, int draw)
 
 static int32_t menu_document(int32_t y, int draw)
 {
-    uint32_t i;
+    const char *p;
     if (draw) {
         cv_text(6, y + 2, &AF_L, "FELUCCA", T_THEME);
         cv_text(6, y + 38, &AF_S, "Multi-engine synthesizer", T_TEXT);
@@ -135,14 +134,14 @@ static int32_t menu_document(int32_t y, int draw)
         draw_about_qr(158, y + 122);
     }
     y = menu_text("CREDITS", y + 216, T_THEME, draw) + 8;
-    for (i = 0; i < NELEM(MENU_CREDITS); i++) {
-        const menu_credit_t *c = &MENU_CREDITS[i];
-        const char *text = c->text;
+    for (p = MENU_CREDITS; *p; p += str_len(p) + 1u) {
+        uint8_t kind = (uint8_t)((uint8_t)*p - 1u);
+        const char *text = p + 1;
         /* Display host/path once; the full source URL stays in the flash table. */
-        if (c->kind == MC_URL && str_len(text) >= 8u && !memcmp(text, "https://", 8))
+        if (kind == MC_URL && str_len(text) >= 8u && !memcmp(text, "https://", 8))
             text += 8;
         if (!text[0]) y += 8;
-        else y = menu_text(text, y, c->kind == MC_TITLE ? T_THEME : c->kind == MC_URL ? T_MID : T_TEXT, draw);
+        else y = menu_text(text, y, kind == MC_TITLE ? T_THEME : kind == MC_URL ? T_MID : T_TEXT, draw);
     }
     y = menu_text("LICENSES + SOURCE", y + 12, T_THEME, draw);
     y = menu_text("Felucca: GPL-3.0-only; Felucca-Engines MIT; felucca-bsp MPL-2.0; the Sample Pack CC0", y, T_TEXT, draw);
@@ -154,8 +153,12 @@ static int32_t menu_document(int32_t y, int draw)
 }
 static int32_t menu_scroll_max(void)
 {
-    int32_t h = menu_document(0, 0);
-    return h > MENU_DOC_H ? h - MENU_DOC_H : 0;
+    static int16_t cached = -1;
+    if (cached < 0) {
+        int32_t h = menu_document(0, 0);
+        cached = (int16_t)(h > MENU_DOC_H ? h - MENU_DOC_H : 0);
+    }
+    return cached;
 }
 
 static void menu_dots(void);
@@ -230,7 +233,7 @@ static int32_t mr_y(uint32_t k) { return MP_Y + MP_PAD + (int32_t)k * (mr_h() + 
 
 /* the tab bar's place: the tab shown at pos tab * MT_ONE; with ANIM ON it follows in halving steps, a frame each
  * (a frame missed, as when the menu opens: it snaps, as ui_graph.c pr_follow) */
-static struct { int16_t pos; uint32_t frame; } mt;
+static struct { int16_t pos; uint32_t frame; } mt __attribute__((section(".pool")));
 static void mt_follow(void)
 {
     int32_t want = (int32_t)menu_tab() * MT_ONE, d = want - mt.pos;
@@ -320,7 +323,7 @@ static void menu_row(uint32_t k, uint32_t row)
         char b[8] = "NONE";
         if (ml_count()) {
             fmt_int(b, (int32_t)ml_count());
-            str_cpy(b + str_len(b), " CC", 4);
+            str_cat(b, " CC", sizeof b);
         }
         GFX_HOOK_ALIGN(0, y, 0, y + h, AL_V, "menu row value centred up/down");
         cv_text_r(MR_VR, vy, &AF_M, b, val, bg);
@@ -367,7 +370,7 @@ static void menu_row(uint32_t k, uint32_t row)
 #define INFO_Y 32
 #define INFO_N 3u
 #define INFO_CPU_MS 500u
-static struct { uint8_t cpu; uint32_t t; } info;
+static struct { uint8_t cpu; uint32_t t; } info __attribute__((section(".pool")));
 static uint32_t info_usb(void)                         /* 0 OFF, 1 WAIT, 2 BUS, 3 ENUM, 4 MIDI */
 {
     return !usb.up ? 0u : usb.config ? 4u : usb.setups ? 3u : usb.sof_seen ? 2u : 1u;
@@ -424,15 +427,13 @@ static void draw_menu(void)
     int32_t pos0 = mt.pos;
     if (ui.menu == 1)
         mt_follow();
-    sig = ui.menu * 7u + ui.menu_sel * 131u + palette_cur() * 1009u + settings.lowcut * 7919u + settings_hold * 3511u +
-          settings_leds * 6151u + ui_prefs * 4099u + ui_style * 257u + song.rec * 65537u + song.sel * 13u +
-          ui_rec_prefs * 92821u + ui_scr * 131071u +          /* (#157: SCREEN OFF's value redraws its row) */
-          ui_prefs2 * 524287u + ui_idle * 1048573u +      /* (1.2: ANIM IDLE's value redraws its row) */
-          ui_home_view * 7340033u +    /* (1.3: HOME) */
-          (uint32_t)(song.g[G_TUNE] + 64) * 8191u + (uint32_t)song.g[G_ROUTE] * 27449u +   /* (1.2: the project's rows) */
-          (song.mch[0] | (uint32_t)song.mch[1] << 8 | (uint32_t)song.mch[2] << 16 | (uint32_t)song.mch[3] << 24) *
-          2246822519u +                                   /* (1.5.5: T1..T4 CHANNEL) */
-          (ui.menu == 2 ? ui.menu_scroll * 48611u : 0u) + (ui.menu == 3 ? info_sig() * 2654435761u : 0u);
+    sig = sig_mix(2166136261u, ui.menu | (uint32_t)ui.menu_sel << 8 | palette_cur() << 16 | settings.lowcut << 24);
+    sig = sig_mix(sig, settings_hold | (uint32_t)settings_leds << 4 | (uint32_t)ui_prefs << 8 | (uint32_t)ui_style << 16 |
+                  (uint32_t)song.rec << 20 | (uint32_t)song.sel << 28);
+    sig = sig_mix(sig, (uint32_t)ui_rec_prefs | (uint32_t)ui_scr << 8 | (uint32_t)ui_prefs2 << 16 | (uint32_t)ui_idle << 24);
+    sig = sig_mix(sig, (uint32_t)ui_home_view | (uint32_t)(song.g[G_TUNE] + 64) << 8 | (uint32_t)song.g[G_ROUTE] << 16);
+    sig = sig_mix(sig, song.mch[0] | (uint32_t)song.mch[1] << 8 | (uint32_t)song.mch[2] << 16 | (uint32_t)song.mch[3] << 24);
+    sig = sig_mix(sig, ui.menu == 2 ? ui.menu_scroll : ui.menu == 3 ? info_sig() : 0u);
     if (!ui.force && sig == ui.menu_sig) {
         if (ui.menu == 1 && mt.pos != pos0) {          /* only the tabs slid: their strip */
             cv_begin(240, MP_Y - H_HEAD, T_BG);
@@ -530,6 +531,7 @@ static void menu_tab_go(int32_t s)                     /* ALGORITHM: the next / 
     k = ui.menu_row[t] < mtab_rows(t) ? ui.menu_row[t] : 0u;
     ui.menu_sel = (uint8_t)(mtab_first(t) + k);
 }
+static void menu_input(uint32_t oct) __attribute__((noinline));
 static void menu_input(uint32_t oct)                  /* oct: ui_input.c oct_taps */
 {
     int32_t s;

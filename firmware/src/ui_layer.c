@@ -111,7 +111,7 @@ static struct {
     uint32_t dt_ms;                    /* .. when that tap was let go (fm1_ms) */
     struct { uint8_t home, page, act, seq, fam[FAM_COUNT], rec, step_rec, go; } nv;   /* .. the page it left (put back by the
                                         * lock); REC: the arming before its tap, the transport that tap started */
-} lys;
+} lys __attribute__((section(".pool")));
 #define LY_QUIET_MS 250u
 #define LY_DTAP_MS 300u                /* #83: the second press of a double tap at most this long after the first tap */
 
@@ -337,7 +337,7 @@ static void layer_tap(uint32_t l)
     lys.dt_hint = 0;
     if (!((layer_seen >> l) & 1u) && ui.msg_t == m && !name_on() && !ui.confirm && !ui.menu) {
         ui_say("HOLD [", KC[LY_KC[l]].label);
-        str_cpy(ui.msg + str_len(ui.msg), "] QUICK", sizeof ui.msg - str_len(ui.msg));
+        str_cat(ui.msg, "] QUICK", sizeof ui.msg);
         ui.msg_t = 90;                                  /* ~1.5 s */
         lys.dt_hint = 1;
     }
@@ -394,7 +394,7 @@ static void glo_tap(void)
 static void tools_key(uint32_t p)
 {
     const char *m;
-    char n[4];
+    char n[4], b[24];
     if (!tl_cell(TSEL, p))
         return;
     if (chain_busy()) {
@@ -416,7 +416,7 @@ static void tools_key(uint32_t p)
         ui.force = 1;
         return;
     }
-    if (!(m = tl_do(TSEL, p, ui.lane)))
+    if (!(m = tl_do(TSEL, p, ui.lane, b)))
         return;
     if (p == TL_COOK && lys.cook < 99u) {               /* "COOKED 3": the third since the layer opened */
         lys.cook++;
@@ -486,7 +486,7 @@ static void rec_key(uint32_t p)
 /* FX: the effects' names (the message; NONE: PF_N) and the map's cells' */
 static const char *const PF_NAME[PF_NFX + 1] = {"REPEAT 1/8", "REPEAT 1/16", "REPEAT 1/32", "REVERSE", "LPF", "HPF",
     "TAPE STOP", "FREEZE", "OCT UP", "OCT DN", "FLANGER", "PHASER", "REV THROW", "ECHO THROW", "NONE"};
-static const char *const PF_CELL[PF_NFX] = {"1/8", "1/16", "1/32", "REV", "LPF", "HPF", "STOP", "FRZ", "OCT+", "OCT-",
+static const char PF_CELL[PF_NFX][5] = {"1/8", "1/16", "1/32", "REV", "LPF", "HPF", "STOP", "FRZ", "OCT+", "OCT-",
     "FLNG", "PHSR", "VERB", "ECHO"};
 static const char W_NOTE[16] = {'F', 'G', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'A', 'B', 'C', 'D', 'E', 'F', 'G'};
 /* each pass: the map from the settings to the ISR (a change: seq.c makes a key held take its new effect) */
@@ -510,7 +510,7 @@ static void fx_say(uint32_t k, uint32_t e, const char *tail)
     uint32_t p = key_place(k);
     char n[4] = {W_NOTE[p % 16u], (char)('3' + (p >= 4u) + (p >= 11u)), ' ', 0};
     ui_say(n, PF_NAME[e < PF_NFX ? e : PF_NFX]);
-    str_cpy(ui.msg + str_len(ui.msg), tail, sizeof ui.msg - str_len(ui.msg));
+    str_cat(ui.msg, tail, sizeof ui.msg);
 }
 /* PRESETS turned (s) in the FX layer: the key held steps through NONE and the effects, round; none held: how */
 static void fx_assign(int32_t s)
@@ -715,11 +715,7 @@ static void layer_knob(uint32_t k, int32_t s)
             s = -s;                                     /* DEPTH (100 - perf_k[3]) rises to the right (#40: it fell) */
         perf_k[k] = (int8_t)clamp(perf_k[k] + accel(EN_K1 + k, s, k ? 100 : 200), k ? 0 : -100, 100);   /* (#126) */
     } else if (l == LAYER_GLO) {                        /* T1..T4 LEVEL, recorded as on MIXER */
-        int16_t *vp = &trk[k].p[P_LEVEL];
-        *vp = (int16_t)clamp(*vp + accel(EN_K1 + k, s, TP[P_LEVEL].max - TP[P_LEVEL].min), TP[P_LEVEL].min,
-                             TP[P_LEVEL].max);
-        motion_capture(&trk[k], P_LEVEL, *vp);
-        ml_knob(&trk[k], P_LEVEL);                      /* (MIDI LEARN: Tk LEVEL picked) */
+        knob_turn(&trk[k], k, &TP[P_LEVEL], &trk[k].p[P_LEVEL], s);
     } else if (l == LAYER_EDIT) {                       /* ENG, No., FAV */
         if (k == 0u)
             edit_load(eng_step(TSEL->eng_req, s), 0);
@@ -1082,7 +1078,7 @@ static void layer_edit(void)                            /* the engines from F3, 
  * rows of the sequence's tools only */
 static const uint8_t TL_ICON[TL_N] = {ICON_CLEAR, ICON_X_REVERSE, ICON_X_LEFT, ICON_X_RIGHT, ICON_PROB, ICON_W_SH,
     ICON_DRUM, ICON_PULSE, ICON_CLEAR, ICON_X_REVERSE, ICON_STEPS, ICON_PROB, ICON_LENGTH, ICON_DIVISION};
-static const char *const TL_NAME[TL_N] = {"CLEAR", "REVERSE", "SHIFT", "SHIFT", "RANDOM", "COOK", "BEAT", "EUCLID",
+static const char TL_NAME[TL_N][8] = {"CLEAR", "REVERSE", "SHIFT", "SHIFT", "RANDOM", "COOK", "BEAT", "EUCLID",
     "CLR", "REV", "FILL", "RND", "DOUBLE", "HALF"};
 /* EUCLID open (1.5.5): its cycle as cells, 16 a row (up to 4 rows), the hits filled; past it, inside LEN, the cells
  * of its repeats faint (DRUM: the lanes' row under them as always) */
@@ -1107,8 +1103,8 @@ static void layer_seq(void)
         n[0] = W_NOTE[p];
         str_cpy(nm, TL_NAME[p], sizeof nm);
         if (p >= TL_LCLR) {                             /* the lane's: "CLR BD" */
-            str_cpy(nm + str_len(nm), " ", 2);
-            str_cpy(nm + str_len(nm), drum_lane_abbr(TSEL, ui.lane), sizeof nm - str_len(nm));
+            str_cat(nm, " ", sizeof nm);
+            str_cat(nm, drum_lane_abbr(TSEL, ui.lane), sizeof nm);
         }
         lcell(LC_X(p % 4u), 4 + 32 * (int32_t)(p / 4u), 28, n, TL_ICON[p], 0, nm, st, 0);
     }

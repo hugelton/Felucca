@@ -132,11 +132,19 @@ def main():
     knob_bytes = 0
     for name, r in KNOBS:
         cov, ang = knob_quadrant(r)
-        pc = ar.pack(cov)
-        knob_bytes += len(pc) + len(ang)
+        assert r <= 32
+        ixa, qa = [], []
+        for j in range(r):
+            for i in range(r):
+                k = j * r + i
+                if cov[k]:
+                    ixa.append(i | (j << 5) | (cov[k] << 10))
+                    qa.append(ang[k])
+        knob_bytes += len(ixa) * 2 + len(qa)
         lines += [f"#define KNOB_{name}_R {r}",
-                  ar.c_array(f"KNOB_{name}_COV", "uint8_t", list(pc), fmt="0x{:02x}"),
-                  ar.c_array(f"KNOB_{name}_ANG", "uint8_t", ang), ""]
+                  f"#define KNOB_{name}_N {len(ixa)}",
+                  ar.c_array(f"KNOB_{name}_IXA", "uint16_t", ixa, fmt="0x{:04x}"),
+                  ar.c_array(f"KNOB_{name}_ANG", "uint8_t", qa), ""]
     out.write_text("\n".join(lines))
     table = len(rows) * 8
     print(f"keycaps: {len(rows)} pills, data {len(data)} B + table {table} B; knob arcs {knob_bytes} B "

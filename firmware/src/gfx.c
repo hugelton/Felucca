@@ -8,7 +8,14 @@
  * each glyph is rasterised at 1 << psh horizontal phases (S M 4, L 2: drawn at a pen of +0, +1/4 .. px);
  * cv_text takes the phase that puts it within a phase step of its true place. Blending uses a 16-entry
  * ramp per (ink, background) pair, cached, so a pixel costs a nibble read and a store. Colours come from the theme tokens. */
-typedef struct { uint16_t off, adv; int8_t bx; uint8_t by, bw, bh; } aag_t;
+/* Three aligned halfwords per phase. gen_aa_font checks the bounds of every field. */
+typedef struct {
+    uint16_t off;
+    uint16_t adv : 10;
+    int16_t bx : 6;
+    uint16_t by : 5, bw : 5, bh : 6;
+} aag_t;
+_Static_assert(sizeof(aag_t) == 6, "packed glyph metrics");
 typedef struct {
     uint8_t h, asc, first, last, nex;   /* line height, baseline; ASCII range; extras */
     uint16_t nk;                        /* kerning pairs */
@@ -68,7 +75,7 @@ typedef struct { uint16_t off; uint8_t w; const char *label; } kc_t;
 #define AL_N(n) ((uint32_t)(n) << 8)
 
 #define CV_MAX (240u * 124u)      /* the graph strip is 240 x 124 */
-static uint16_t cv_px[CV_MAX] __attribute__((section(".pool")));
+static uint16_t cv_px[CV_MAX] __attribute__((section(".pool"), aligned(4)));
 static uint32_t cv_w, cv_h;
 static uint16_t cv_bg;           /* what cv_begin cleared the canvas to */
 static uint8_t cv_scroll;        /* 1: drawing a scrolled view (its text may run past the canvas) */
@@ -88,7 +95,7 @@ static struct {
     uint8_t light, mono;
     uint8_t style;               /* MENU > STYLE (ui.c style_apply): ST_FLAT, ST_LINE */
     uint32_t gen;                /* bumped by palette_set (the text ramps follow) */
-} ux;
+} ux __attribute__((section(".pool")));
 /* STYLE: FLAT, the filled SURF cards and panels; LINE, no SURF (it is BG) and 1 px T_RULE dividers between the
  * areas instead (ui_draw.c draw_frame). (1.0.2: PIXEL, LINE un-antialiased, retired; a saved PIXEL reads as LINE.)
  * Selections, accents, keys and gauges keep their fills in every style */
@@ -194,9 +201,25 @@ static int palette_stored_ok(uint32_t v) { return v < 20u || (v >= UI_PAL_TAG &&
 static inline uint16_t swap16(uint32_t c) { return (uint16_t)(((c >> 8) & 0xFFu) | ((c & 0xFFu) << 8)); }
 
 /* ------------------------------------------------------------ canvas --- */
+typedef uint32_t __attribute__((may_alias)) cv_u32_t;
+static inline void cv_fill16(uint16_t *p, uint32_t n, uint16_t s)
+{
+    uint32_t w;
+    if (!n)
+        return;
+    if ((uintptr_t)p & 2u) {
+        *p++ = s;
+        n--;
+    }
+    w = (uint32_t)s | ((uint32_t)s << 16);
+    for (; n >= 2u; n -= 2u, p += 2)
+        *(cv_u32_t *)p = w;
+    if (n)
+        *p = s;
+}
+
 static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
 {
-    uint32_t i, n;
     uint16_t s = swap16(bg);
     if (w * h > CV_MAX)
         h = CV_MAX / w;
@@ -207,9 +230,7 @@ static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
     cv_cy0 = 0;
     cv_cy1 = (int16_t)h;
     cv_bg = bg;
-    n = w * h;
-    for (i = 0; i < n; i++)
-        cv_px[i] = s;
+    cv_fill16(cv_px, w * h, s);
 }
 
 static void cv_blit(uint32_t x, uint32_t y)
@@ -235,8 +256,9 @@ static inline void cv_pset(int32_t x, int32_t y, uint16_t c)
 
 static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 {
-    int32_t x1 = x + w, y1 = y + h + cv_oy, i;
+    int32_t x1 = x + w, y1 = y + h + cv_oy;
     uint16_t sc = swap16(c);
+    uint32_t rw;
     y += cv_oy;                             /* clipped once, then filled row by row */
     if (x < 0)
         x = 0;
@@ -246,9 +268,11 @@ static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
         x1 = (int32_t)cv_w;
     if (y1 > (int32_t)cv_h)
         y1 = (int32_t)cv_h;
+    if (x >= x1 || y >= y1)
+        return;
+    rw = (uint32_t)(x1 - x);
     for (; y < y1; y++)
-        for (i = x; i < x1; i++)
-            cv_px[(uint32_t)y * cv_w + (uint32_t)i] = sc;
+        cv_fill16(cv_px + (uint32_t)y * cv_w + (uint32_t)x, rw, sc);
 }
 
 /* a divider (LINE): a 1 px T_RULE line on the canvas, a cell edge for the host lint */
@@ -296,27 +320,35 @@ static void cv_line_t(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c
         cv_line(x0, y0 + t, x1, y1 + t, c);
 }
 
-/* coverage (0..16) of corner pixel (i, j) of a radius-r corner, (0, 0) the outermost: 4 x 4 samples */
-static uint32_t rr_cov(int32_t r, int32_t i, int32_t j)
-{
-    int32_t sx, sy, n = 0;
-    for (sy = 0; sy < 4; sy++)
-        for (sx = 0; sx < 4; sx++) {
-            int32_t dx = r * 8 - ((i * 4 + sx) * 2 + 1), dy = r * 8 - ((j * 4 + sy) * 2 + 1);   /* 1/8 px */
-            n += dx * dx + dy * dy <= r * r * 64;
-        }
-    return (uint32_t)n;
-}
+/* coverage (0..16) of corner pixel (i, j) of a radius-r corner (r = 1..8), (0, 0) the outermost: 4 x 4 samples */
+static const uint8_t RR_OFF[8] = {0, 1, 5, 14, 30, 55, 91, 140};
+static const uint8_t RR_COV[204] = {
+    13,
+    6, 15, 15, 16,
+    0, 9, 15, 9, 16, 16, 15, 16, 16,
+    0, 3, 11, 16, 3, 15, 16, 16, 11, 16, 16, 16, 16, 16, 16, 16,
+    0, 0, 5, 12, 16, 0, 10, 16, 16, 16, 5, 16, 16, 16, 16, 12, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    0, 0, 0, 7, 13, 16, 0, 1, 13, 16, 16, 16, 0, 13, 16, 16, 16, 16, 7, 16, 16, 16, 16, 16, 13, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16,
+    0, 0, 0, 2, 9, 13, 16, 0, 0, 6, 15, 16, 16, 16, 0, 6, 16, 16, 16, 16, 16, 2, 15, 16, 16, 16, 16, 16, 9, 16, 16, 16,
+    16, 16, 16, 13, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    0, 0, 0, 0, 3, 10, 14, 16, 0, 0, 1, 9, 16, 16, 16, 16, 0, 1, 13, 16, 16, 16, 16, 16, 0, 9, 16, 16, 16, 16, 16, 16,
+    3, 16, 16, 16, 16, 16, 16, 16, 10, 16, 16, 16, 16, 16, 16, 16, 14, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16,
+};
 /* a filled rectangle with rounded corners (r <= 8), the corners anti-aliased against `under` (what lies
  * behind it): the flat look's cards, panels, rows, bars and buttons */
 static void cv_rrect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t c, uint16_t under)
 {
     int32_t i, j;
+    uint16_t sc, su;
+    const uint8_t *cov;
     GFX_HOOK_CELL(x, y + cv_oy, x + w, y + h + cv_oy);   /* (the lint: what is drawn on it stays inside it) */
     if (r < 0) r = -r;                           /* (-r: rounded in every style: a keycap-like cushion) */
     else if (ux.style == ST_LINE) r = 0;         /* LINE: square cursors, selections and fills (FLAT: rounded) */
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
+    if (r > 8) r = 8;
     if (r < 1) {
         cv_rect(x, y, w, h, c);
         return;
@@ -324,15 +356,27 @@ static void cv_rrect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint
     cv_rect(x + r, y, w - 2 * r, h, c);
     cv_rect(x, y + r, r, h - 2 * r, c);
     cv_rect(x + w - r, y + r, r, h - 2 * r, c);
-    for (j = 0; j < r; j++)
+    sc = swap16(c);
+    su = swap16(under);
+    cov = RR_COV + RR_OFF[r - 1];
+    for (j = 0; j < r; j++) {
+        int32_t yt = y + cv_oy + j, yb = y + cv_oy + h - 1 - j;
+        uint16_t *rt = (uint32_t)yt < cv_h ? cv_px + (uint32_t)yt * cv_w : 0;
+        uint16_t *rb = (uint32_t)yb < cv_h ? cv_px + (uint32_t)yb * cv_w : 0;
         for (i = 0; i < r; i++) {
-            uint32_t a = rr_cov(r, i, j);
-            uint16_t px = a >= 16u ? c : a == 0u ? under : ux_mix(under, c, (int32_t)(a * 100u / 16u));
-            cv_pset(x + i, y + j, px);
-            cv_pset(x + w - 1 - i, y + j, px);
-            cv_pset(x + i, y + h - 1 - j, px);
-            cv_pset(x + w - 1 - i, y + h - 1 - j, px);
+            uint32_t a = *cov++;
+            uint16_t spx = a >= 16u ? sc : a == 0u ? su : swap16(ux_mix(under, c, (int32_t)(a * 100u / 16u)));
+            int32_t xl = x + i, xr = x + w - 1 - i;
+            if (rt) {
+                if ((uint32_t)xl < cv_w) rt[xl] = spx;
+                if ((uint32_t)xr < cv_w) rt[xr] = spx;
+            }
+            if (rb) {
+                if ((uint32_t)xl < cv_w) rb[xl] = spx;
+                if ((uint32_t)xr < cv_w) rb[xr] = spx;
+            }
         }
+    }
 }
 
 /* ------------------------------------------------- 4-bit alpha blit --- */
@@ -344,7 +388,7 @@ static struct {
     uint16_t fg[NRAMP], bg[NRAMP], v[NRAMP][16];   /* v: byte-swapped panel values */
     uint32_t gen;
     uint8_t next, n;
-} rc;
+} rc __attribute__((section(".pool")));
 
 static const uint16_t *ramp(uint16_t fg, uint16_t bg)
 {
@@ -414,7 +458,7 @@ static void cv_alpha(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t
  * its repeat count ((count - 1) << 4 | value: runs of zeros and 15s). Codes of up to 8 bits come from a
  * 256-entry table made once per font in RAM (symbol | length << 8; 0 = a longer code: bit by bit). The
  * stream is read in order, so rows outside the clip are decoded and dropped; a run spans rows */
-#define HC_FONTS 3                       /* the codes: the faces M and L (gen_aa_font.py HUFF), the icons (AI_HC) */
+#define HC_FONTS 4                       /* the codes: the faces S, M and L (gen_aa_font.py HUFF), the icons (AI_HC) */
 static struct { const uint8_t *hc; uint16_t lut[256]; } hc_tab[HC_FONTS] __attribute__((section(".pool")));
 static const uint16_t *hc_lut(const uint8_t *hc)
 {
@@ -475,11 +519,23 @@ static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
             }
             n = run < w - gx ? run : w - gx;
             if (v && row) {
-                int32_t px = cv_flip ? x + (int32_t)(w - 1u - gx) : x + (int32_t)gx, dx = cv_flip ? -1 : 1;
-                uint32_t k;
-                for (k = 0; k < n; k++, px += dx)
-                    if ((uint32_t)px < cv_w)
-                        row[px] = rv[v];
+                uint16_t col = rv[v];
+                if (!cv_flip) {
+                    int32_t x0 = x + (int32_t)gx, x1 = x0 + (int32_t)n;
+                    if (x0 < 0) x0 = 0;
+                    if (x1 > (int32_t)cv_w) x1 = (int32_t)cv_w;
+                    if (x0 < x1) {
+                        uint16_t *p = row + x0, *e = row + x1;
+                        while (p < e)
+                            *p++ = col;
+                    }
+                } else {
+                    int32_t px = x + (int32_t)(w - 1u - gx);
+                    uint32_t k;
+                    for (k = 0; k < n; k++, px--)
+                        if ((uint32_t)px < cv_w)
+                            row[px] = col;
+                }
             }
             gx += n;
             run -= n;
@@ -599,11 +655,12 @@ static int32_t text_run(int32_t x, int32_t y, const aafont_t *f, const char *s, 
  * truest and no glyph is a whole step from its true place (tools/aa_raster.py, text_spacing_test.py).
  * A glyph with one phase (its phases share one bitmap: figures and .) sits at the rounded pen, as when it
  * is drawn alone at text_w of what precedes it (ui_draw.c roll_text). */
+#if GFX_HOOKS
 static int32_t cv_text_flags(int32_t x, int32_t y, const aafont_t *f, const char *s, uint16_t fg, uint16_t bg,
                              uint32_t flags)
 {
     int32_t b[4], pen = text_run(x, y, f, s, ramp(fg, bg), b);
-    if (GFX_HOOKS && b[2] > b[0]) {
+    if (b[2] > b[0]) {
         int32_t y0 = b[1], y1 = b[3];
         if (b[0] < 0 || b[2] > (int32_t)cv_w || y0 + cv_oy < cv_cy0 || y1 + cv_oy > cv_cy1)
             flags |= 2u;                             /* cut by the canvas */
@@ -615,17 +672,29 @@ static int32_t cv_text_flags(int32_t x, int32_t y, const aafont_t *f, const char
         GFX_HOOK_PEN(y, f);
         GFX_HOOK_TEXT(b[0], y0 + cv_oy, b[2], y1 + cv_oy, s, flags);
     }
-    (void)flags;
     return x + ((pen + 8) >> 4);
 }
 static int32_t cv_text_on(int32_t x, int32_t y, const aafont_t *f, const char *s, uint16_t fg, uint16_t bg)
 {
     return cv_text_flags(x, y, f, s, fg, bg, 0);
 }
+#else
+static int32_t cv_text_on(int32_t x, int32_t y, const aafont_t *f, const char *s, uint16_t fg, uint16_t bg)
+{
+    int32_t b[4], pen = text_run(x, y, f, s, ramp(fg, bg), b);
+    return x + ((pen + 8) >> 4);
+}
+static inline int32_t cv_text_flags(int32_t x, int32_t y, const aafont_t *f, const char *s, uint16_t fg, uint16_t bg,
+                                    uint32_t flags)
+{
+    (void)flags;
+    return cv_text_on(x, y, f, s, fg, bg);
+}
+#endif
 /* .. on the canvas background */
 static int32_t cv_text(int32_t x, int32_t y, const aafont_t *f, const char *s, uint16_t fg)
 {
-    return cv_text_flags(x, y, f, s, fg, cv_bg, 0);
+    return cv_text_on(x, y, f, s, fg, cv_bg);
 }
 /* right-aligned: the advance ends at xr */
 static int32_t cv_text_r(int32_t xr, int32_t y, const aafont_t *f, const char *s, uint16_t fg, uint16_t bg)
@@ -689,6 +758,7 @@ static int32_t cv_text_fit(int32_t x, int32_t y, const aafont_t *f, const char *
     int cut = text_fit(b, sizeof b, s, f, maxw);
     return cv_text_flags(x, y, f, b, fg, bg, cut ? 1u : 0u);
 }
+#if GFX_HOOKS
 static int32_t cv_free_text(int32_t x, int32_t y, const aafont_t *f, const char *s, uint16_t fg, uint16_t bg,
                             int32_t maxw)
 {
@@ -696,6 +766,13 @@ static int32_t cv_free_text(int32_t x, int32_t y, const aafont_t *f, const char 
     int cut = text_fit(b, sizeof b, s, f, maxw);
     return cv_text_flags(x, y, f, b, fg, bg, cut ? 9u : 8u);
 }
+#else
+static inline int32_t cv_free_text(int32_t x, int32_t y, const aafont_t *f, const char *s, uint16_t fg, uint16_t bg,
+                                   int32_t maxw)
+{
+    return cv_text_fit(x, y, f, s, fg, bg, maxw);
+}
+#endif
 
 /* ---------------------------------------------------------- keycaps --- */
 /* a pre-rendered pill (tools/gen_aa_keycaps.py): nibble 0 outside, 1..4 the edge over `under`, 5 the fill,
@@ -819,33 +896,67 @@ static int32_t kc_tag(const char *s, uint32_t *len)
     }
     return -1;
 }
-/* free text (S) that may start with a keycap, "[SAVE] HOLD TO UNDO", or have one after its first word,
- * "HOLD [GLO] QUICK": the word, the keycap, then the rest, cut to maxw */
-static int32_t cv_free_hint(int32_t x, int32_t y, const char *s, uint16_t fg, uint16_t bg, int32_t maxw)
+/* split a free hint into optional prefix word (pre), keycap id (-1 = none), tag start (*at) and tag length (*len) */
+static int32_t kc_hint_split(const char *s, char *pre, const char **at, uint32_t *len)
 {
-    uint32_t n, i;
-    int32_t id = kc_tag(s, &n), x0 = x;
-    for (i = 0; id < 0 && i < 7u && s[i] && s[i] != ' '; i++)
-        ;
-    if (id < 0 && i && s[i] == ' ' && (id = kc_tag(s + i + 1u, &n)) >= 0) {
-        char w[8] = {0};
-        uint32_t j;
-        for (j = 0; j < i; j++)
-            w[j] = s[j];
-        GFX_HOOK_ALIGN(0, y + 1, 0, y + 1 + KC_H, AL_V | AL_PASS, "free hint words on the keycap's line");
-        x = cv_text_on(x, y, &AF_S, w, fg, bg) + KH_GAP;
-        s += i + 1u;
+    uint32_t i;
+    int32_t id = kc_tag(s, len);
+    pre[0] = 0;
+    if (id < 0) {
+        for (i = 0; i < 7u && s[i] && s[i] != ' '; i++)
+            ;
+        if (i && s[i] == ' ' && (id = kc_tag(s + i + 1u, len)) >= 0) {
+            uint32_t j;
+            for (j = 0; j < i; j++)
+                pre[j] = s[j];
+            pre[i] = 0;
+            s += i + 1u;
+        }
     }
+    *at = s;
+    return id;
+}
+/* free text (S) that may start with a keycap, "[SAVE] HOLD TO UNDO", or have one after its first word,
+ * "HOLD [GLO] QUICK": the word, the keycap, then the rest, cut to maxw (draw = 0: measure width only) */
+static int32_t kc_hint_run(int32_t x, int32_t y, const char *s, uint16_t fg, uint16_t bg, int32_t maxw, int draw)
+{
+    char pre[8];
+    const char *at;
+    uint32_t n;
+    int32_t id = kc_hint_split(s, pre, &at, &n), x0 = x;
+    if (pre[0]) {
+        if (draw) {
+            GFX_HOOK_ALIGN(0, y + 1, 0, y + 1 + KC_H, AL_V | AL_PASS, "free hint words on the keycap's line");
+            x = cv_text_on(x, y, &AF_S, pre, fg, bg) + KH_GAP;
+        } else {
+            x += text_w(&AF_S, pre) + KH_GAP;
+        }
+    }
+    s = at;
     if (id >= 0 && kc_w((uint32_t)id) + KH_GAP < maxw - (x - x0)) {
-        x = cv_keycap(x, y + 1, (uint32_t)id, T_KEY, T_INK, bg) + KH_GAP;
+        if (draw)
+            x = cv_keycap(x, y + 1, (uint32_t)id, T_KEY, T_INK, bg) + KH_GAP;
+        else
+            x += kc_w((uint32_t)id) + KH_GAP;
         s += n;
         while (*s == ' ')
             s++;
         if (!*s)
             return x - KH_GAP;
-        GFX_HOOK_ALIGN(0, y + 1, 0, y + 1 + KC_H, AL_V | AL_PASS, "free hint words on the keycap's line");
+        if (draw)
+            GFX_HOOK_ALIGN(0, y + 1, 0, y + 1 + KC_H, AL_V | AL_PASS, "free hint words on the keycap's line");
     }
-    return cv_free_text(x, y, &AF_S, s, fg, bg, maxw - (x - x0));
+    if (draw)
+        return cv_free_text(x, y, &AF_S, s, fg, bg, maxw - (x - x0));
+    {
+        char b[48];
+        text_fit(b, sizeof b, s, &AF_S, maxw - (x - x0));
+        return x + text_w(&AF_S, b);
+    }
+}
+static int32_t cv_free_hint(int32_t x, int32_t y, const char *s, uint16_t fg, uint16_t bg, int32_t maxw)
+{
+    return kc_hint_run(x, y, s, fg, bg, maxw, 1);
 }
 
 /* one-shot: a line of text in a box of colour bg, blitted (align: 0 left, 1 centre, 2 right) */

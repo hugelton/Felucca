@@ -341,13 +341,13 @@ static uint32_t dv_exp2(uint32_t x)
     return m << (x >> 12);
 }
 /* tau (us) -> per-sample decay, Q15: e^(-1 / (tau fs)), to the second order */
-static uint32_t dv_k(uint32_t us)
+static __attribute__((noinline)) uint32_t dv_k(uint32_t us)
 {
     uint32_t x = 743039u / (us | 1u);
     return x >= 32768u ? 0u : 32768u - x + ((x * x) >> 16);
 }
 /* tau (us) -> per-block decay, Q16: e^(-CTL / (tau fs)), to the fourth order */
-static uint32_t dv_kb(uint32_t us)
+static __attribute__((noinline)) uint32_t dv_kb(uint32_t us)
 {
     uint32_t x = 47554467u / (us | 1u), x2, x3, x4, k;
     if (x > 46000u)
@@ -368,14 +368,15 @@ static uint32_t dv_tau_of(uint32_t tau0, uint32_t oct16, uint32_t d)
 static uint32_t dv_tau(uint32_t type, uint32_t d) { return dv_tau_of(DV_DEF[type].tau0, DV_DEF[type].oct16, d); }
 /* p16 -> the SVF's cutoff index (0..127 << 8: 30 Hz .. 16 kHz) */
 static int32_t dv_cut(int32_t p16) { return clamp(((p16 - 360) * 4785) >> 8, 0, 127 << 8); }
+static __attribute__((noinline)) void dv_svf(tsvf_t *c, int32_t p16, int32_t k) { tsvf_coef_k(c, dv_cut(p16), k); }
 /* p16 -> one-pole coefficient, Q15: w / (1 + w), w = 2 pi f / fs */
-static int32_t dv_pole(int32_t p16)
+static __attribute__((noinline)) int32_t dv_pole(int32_t p16)
 {
     int32_t w = (int32_t)(((DV_P16(p16) >> 17) * 205887u) >> 15);
     return (w << 15) / (32768 + w);
 }
 /* p16 -> a bilinear one-pole high-pass (s / (s + w), not prewarped): y = g (x - x1) + p y1, g and p in Q14 */
-static void dv_hp1(int32_t *g, int32_t *p, int32_t p16)
+static __attribute__((noinline)) void dv_hp1(int32_t *g, int32_t *p, int32_t p16)
 {
     uint32_t inc = p16 > 1900 ? DV_P16(clamp(p16, 0, 2239) - 192) << 1 : DV_P16(p16);   /* (above the table: an octave
                                                           * down, doubled) */
@@ -384,7 +385,16 @@ static void dv_hp1(int32_t *g, int32_t *p, int32_t p16)
     *p = (65536 - u) * 16384 / (65536 + u);
 }
 /* 0..127 -> a / b .. 1: a gain in Q15 from v (lin) */
-static int32_t dv_lin(uint32_t v, int32_t lo, int32_t hi) { return lo + (int32_t)(((hi - lo) * (int32_t)v) / 127); }
+static __attribute__((noinline)) int32_t dv_lin(uint32_t v, int32_t lo, int32_t hi)
+{
+    return lo + (int32_t)(((hi - lo) * (int32_t)v) / 127);
+}
+/* a drive g (Q12, at least x1) and its level kept (Q15) */
+static __attribute__((noinline)) void dv_drive(int32_t *g, int32_t *keep, int32_t d)
+{
+    *g = d < 4096 ? 4096 : d;
+    *keep = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * *g) >> 12));
+}
 
 static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
 {
@@ -405,7 +415,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
     case DVT_ROUND: {
         int32_t punch = t == DVT_PUNCH, b = punch ? (int32_t)tn * 576 / 127 : (int32_t)tn * 192 / 127;   /* stage 2:
                                                           * +3 / +1 octave at TONE 127 */
-        int32_t a = punch ? 384 : 0, g;                  /* stage 1: +2 octaves (p16) */
+        int32_t a = punch ? 384 : 0;                     /* stage 1: +2 octaves (p16) */
         c->span[1] = DV_P16(p16 + b) - c->inc[0];
         c->span[0] = DV_P16(p16 + a + b) - DV_P16(p16 + b);
         c->k[0] = dv_k(1500);                            /* attack sweep tau 1.5 ms */
@@ -418,9 +428,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         c->inc[2] = c->inc[1] >> 1;
         c->click = (uint16_t)(0xFFFFFFFFu / c->inc[2]);
         c->g[2] = (punch ? 9000 : 5000) + acc * 24;      /* click level */
-        g = 4096 + (int32_t)x * 3 * 4096 / 127;          /* DRIVE: x1 .. x4 into the soft clip, Q12 */
-        c->g[3] = g;
-        c->g[4] = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * g) >> 12));   /* level kept */
+        dv_drive(&c->g[3], &c->g[4], 4096 + (int32_t)x * 3 * 4096 / 127);   /* DRIVE: x1..x4, level kept */
         break;
     }
     case DVT_SNARE:
@@ -430,7 +438,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         c->k[1] = dv_k(tau * 2u / 5u);                   /* shell: 0.4 x the noise body */
         c->k[2] = dv_k(3000);                            /* noise spike */
         c->kb[0] = dv_kb(tau);
-        tsvf_coef_k(&c->f[0], dv_cut(1715 + (int32_t)tn * 160 / 127 - 80), 5120);   /* 2.5 .. 7 kHz, Q 0.8 */
+        dv_svf(&c->f[0], 1715 + (int32_t)tn * 160 / 127 - 80, 5120);   /* 2.5 .. 7 kHz, Q 0.8 */
         c->hp = dv_pole(1777);                           /* bright noise above 5 kHz */
         c->g[0] = 19000;                                 /* 2nd shell sine */
         c->g[1] = dv_lin(tn, 8192, 16384) * 3 / 2;       /* shell level */
@@ -439,7 +447,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         c->g[4] = 8000;                                  /* bright noise */
         break;
     case DVT_CLAP:
-        tsvf_coef_k(&c->f[0], dv_cut(p16), 4096);        /* Q 1 */
+        dv_svf(&c->f[0], p16, 4096);                     /* Q 1 */
         c->hp = dv_pole(1680 + p16 - DV_DEF[t].p16);     /* brightness: noise above 3.5 kHz (with TUNE) */
         c->k[0] = dv_k(5000);                            /* tooth tau */
         c->kb[0] = dv_kb(tau);
@@ -452,7 +460,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
     case DVT_HATC:
     case DVT_HATO: {
         int32_t dp = p16 - DV_DEF[t].p16, cl = t == DVT_HATC, tp;
-        tsvf_coef_k(&c->f[0], dv_cut(1874 + dp), 5120);  /* 7.1 kHz with TUNE, Q 0.8 */
+        dv_svf(&c->f[0], 1874 + dp, 5120);               /* 7.1 kHz with TUNE, Q 0.8 */
         tp = (int32_t)tn * 384 / 127 - 192 + dp;          /* TONE: +-12 semitones on both high-passes */
         dv_hp1(&c->g[2], &c->g[3], (cl ? 2020 : 1934) + tp);   /* 12 / 8.8 kHz */
         dv_hp1(&c->g[4], &c->g[5], 2042 + tp);           /* the sizzle: 13 kHz */
@@ -490,15 +498,15 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         break;
     case DVT_BELL:
         c->inc[1] = DV_P16(p16 + 109);                   /* x1.48 */
-        tsvf_coef_k(&c->f[0], dv_cut(p16 + 130 + (int32_t)tn * 192 / 127 - 96), 3413);   /* 1.6 f, Q 1.2 */
+        dv_svf(&c->f[0], p16 + 130 + (int32_t)tn * 192 / 127 - 96, 3413);   /* 1.6 f, Q 1.2 */
         c->k[0] = dv_k(4000);
         c->kb[0] = dv_kb(tau);
         c->g[0] = dv_lin(x, 8000, 40000) + acc * 40;     /* STRIKE */
         c->g[1] = dv_lin(tn, 0, 5000);                   /* TONE: the squares themselves (brighter) */
         break;
     case DVT_CYM:
-        tsvf_coef_k(&c->f[0], dv_cut(1870 + p16 - DV_DEF[t].p16), 5120);   /* 7 kHz with TUNE, Q 0.8 */
-        tsvf_coef_k(&c->f[1], dv_cut(1678 + p16 - DV_DEF[t].p16), 5851);   /* 3.5 kHz, Q 0.7 */
+        dv_svf(&c->f[0], 1870 + p16 - DV_DEF[t].p16, 5120);   /* 7 kHz with TUNE, Q 0.8 */
+        dv_svf(&c->f[1], 1678 + p16 - DV_DEF[t].p16, 5851);   /* 3.5 kHz, Q 0.7 */
         c->kb[0] = dv_kb(tau);                           /* ring */
         c->kb[1] = dv_kb(150000);                        /* strike / body */
         c->g[0] = dv_lin(tn, 6000, 26000);               /* high band */
@@ -510,24 +518,19 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
 
 /* x (0..127) of a design value v at 64: v x / 64 */
 static int32_t dv_at(int32_t v, uint32_t x) { return v * (int32_t)x / 64; }
-/* a drive g (Q12, at least x1) and its level kept (Q15) */
-static void dv_drive(int32_t *g, int32_t *keep, int32_t d)
-{
-    *g = d < 4096 ? 4096 : d;
-    *keep = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * *g) >> 12));
-}
 
 /* a model kit's voice: the same runs, the kit's numbers (DV_KIT). TUNE TONE DECAY extra (SNAP) and the accent move
  * them as they move Felucca's own (64: the kit's design) */
 static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
 {
-    uint32_t kit = DV_KITOF(p->type) - 1u, d = p->decay, tn = p->tone, x = p->extra, i;
-    const dv_kit_t *K = &DV_KIT[kit][p->type & 7u];
+    uint32_t kit = DV_KITOF(p->type) - 1u, lane = p->type & 7u, d = p->decay, tn = p->tone, x = p->extra, i;
+    const dv_kit_t *K = &DV_KIT[kit][lane];
     const int16_t *v = K->v;
+    int32_t base_p16 = K->p16;
     int32_t p16, dp, acc = p->accent;
     uint32_t tau;
-    p16 = clamp(K->p16 + p->tune, K->p16 - 192, K->p16 + 192);
-    dp = p16 - K->p16;
+    p16 = clamp(base_p16 + p->tune, base_p16 - 192, base_p16 + 192);
+    dp = p16 - base_p16;
     tau = dv_tau_of(K->tau0, K->oct16, d);
     for (i = 0; i < sizeof *c / 4u; i++)
         ((uint32_t *)c)[i] = 0;
@@ -564,7 +567,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         c->k[1] = dv_k(tau * (uint32_t)v[3] / 64u);
         c->k[2] = dv_k((uint32_t)v[8] * 100u);
         c->kb[0] = dv_kb(tau);
-        tsvf_coef_k(&c->f[0], dv_cut(v[6] + ((int32_t)tn - 64) * 2 + dp), v[7]);
+        dv_svf(&c->f[0], v[6] + ((int32_t)tn - 64) * 2 + dp, v[7]);
         c->hp = dv_pole(v[12] + dp);
         c->g[0] = v[4];
         c->g[1] = v[5];
@@ -573,7 +576,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         c->g[4] = v[11];
         break;
     case DVT_CLAP:
-        tsvf_coef_k(&c->f[0], dv_cut(p16 + ((int32_t)tn - 64) * 2), v[1]);
+        dv_svf(&c->f[0], p16 + ((int32_t)tn - 64) * 2, v[1]);
         c->hp = dv_pole(v[2] + dp);
         c->k[0] = dv_k((uint32_t)v[6] * 100u);
         c->kb[0] = dv_kb(tau);
@@ -586,7 +589,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
     case DVT_HATC:
     case DVT_HATO: {
         int32_t tp = ((int32_t)tn - 64) * 3 + dp;
-        tsvf_coef_k(&c->f[0], dv_cut(v[0] + dp + ((int32_t)tn - 64) * 2), v[1]);
+        dv_svf(&c->f[0], v[0] + dp + ((int32_t)tn - 64) * 2, v[1]);
         dv_hp1(&c->g[2], &c->g[3], v[2] + tp);
         dv_hp1(&c->g[4], &c->g[5], v[3] + tp);
         c->g[1] = dv_at(v[4], x) + (x > 64u ? ((int32_t)x - 64) * 64 : 0);   /* (SNAP above 64: up to x1 more) */
@@ -599,8 +602,8 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         break;
     }
     case DVT_CYM:
-        tsvf_coef_k(&c->f[0], dv_cut(v[0] + dp), v[1]);
-        tsvf_coef_k(&c->f[1], dv_cut(v[2] + dp), v[3]);
+        dv_svf(&c->f[0], v[0] + dp, v[1]);
+        dv_svf(&c->f[1], v[2] + dp, v[3]);
         c->kb[0] = dv_kb(tau);
         c->kb[1] = dv_kb((uint32_t)v[6] * 1000u);
         c->g[0] = clamp(dv_at(v[4], tn), 0, 32767);
@@ -631,7 +634,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         break;
     default:                                             /* DVT_BELL */
         c->inc[1] = DV_P16(p16 + v[0]);
-        tsvf_coef_k(&c->f[0], dv_cut(p16 + v[1] + ((int32_t)tn - 64) * 2), v[2]);
+        dv_svf(&c->f[0], p16 + v[1] + ((int32_t)tn - 64) * 2, v[2]);
         c->k[0] = dv_k((uint32_t)v[4] * 100u);
         c->kb[0] = dv_kb(tau);
         c->g[0] = dv_at(v[3], x) * 2 + acc * 40;
@@ -640,7 +643,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
     }
 }
 
-static void dv_setup(dv_coef_t *c, const dv_param_t *p)
+static __attribute__((noinline)) void dv_setup(dv_coef_t *c, const dv_param_t *p)
 {
     if (DV_KITOF(p->type) - 1u < DV_NKIT)
         dv_setup_kit(c, p);
@@ -648,7 +651,7 @@ static void dv_setup(dv_coef_t *c, const dv_param_t *p)
         dv_setup_own(c, p);
 }
 
-static void dv_metal_tune(dv_metal_t *b, const dv_coef_t *c)
+static __attribute__((noinline)) void dv_metal_tune(dv_metal_t *b, const dv_coef_t *c)
 {
     uint32_t i, inc = DV_P16(c->metal);
     const uint16_t *r = DV_METAL_R[c->mrow];
@@ -656,7 +659,7 @@ static void dv_metal_tune(dv_metal_t *b, const dv_coef_t *c)
         b->inc[i] = (inc >> 12) * r[i];
 }
 
-static __attribute__((noinline)) void dv_metal_run(dv_metal_t *b, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_metal_run(dv_metal_t * restrict b, int32_t * restrict y, uint32_t n)
 {
     uint32_t i, p0 = b->ph[0], p1 = b->ph[1], p2 = b->ph[2], p3 = b->ph[3], p4 = b->ph[4], p5 = b->ph[5];
     for (i = 0; i < n; i++) {
@@ -676,13 +679,13 @@ static __attribute__((noinline)) void dv_metal_run(dv_metal_t *b, int32_t *y, ui
 /* ----------------------------------------------------------------- the voices --- */
 /* SVF band-pass (dsp.c's tsvf, its band output). No clamps: every input here is within +-32768 and Q at most
  * 1.25, so the states stay below about 2 x 2 x 32768 x 1.25 and a1 s below 2^31 */
-static inline int32_t dv_bp(const tsvf_t *c, int32_t in, int32_t *s)
+static inline int32_t dv_bp(const tsvf_t *c, int32_t in, int32_t *s0, int32_t *s1)
 {
-    int32_t v3 = in - s[1];
-    int32_t v1 = (c->a1 * s[0] + c->a2 * v3) >> 13;
-    int32_t v2 = s[1] + ((c->a2 * s[0] + c->a3 * v3) >> 13);
-    s[0] = 2 * v1 - s[0];
-    s[1] = 2 * v2 - s[1];
+    int32_t v3 = in - *s1;
+    int32_t v1 = (c->a1 * *s0 + c->a2 * v3) >> 13;
+    int32_t v2 = *s1 + ((c->a2 * *s0 + c->a3 * v3) >> 13);
+    *s0 = 2 * v1 - *s0;
+    *s1 = 2 * v2 - *s1;
     return v1;
 }
 /* a slow envelope's block: the ramp start (Q20) and step per sample */
@@ -692,10 +695,11 @@ static inline void dv_slow(int32_t *q, uint32_t kb, int32_t *a, int32_t *d)
     *q = mulq16(*q, kb);
     *d = ((*q >> 10) - *a) >> CTL_LOG2;
 }
-#define DV_NOISE(v) ((int32_t)noise32(&(v)->rng) >> 16)  /* white, Q15 */
+#define DV_NOISE_R(r) ((int32_t)noise32(&(r)) >> 16)     /* white, Q15 */
 #define DV_QUIET (1 << 16)                               /* Q30: -84 dB */
 
-static __attribute__((noinline)) void dv_kick_run(const dv_coef_t *c, dv_voice_t *v, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_kick_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                  int32_t * restrict y, uint32_t n)
 {
     uint32_t i, ph = v->ph[0], cph = v->ph[1], wph = v->ph[2], p1 = v->e[0], p2 = v->e[1], cn = v->n, r = v->e[2];
     uint32_t k2 = v->cnt ? 32768u : c->k[1], s1 = c->span[0] >> 16, s2 = c->span[1] >> 16;
@@ -725,21 +729,22 @@ static __attribute__((noinline)) void dv_kick_run(const dv_coef_t *c, dv_voice_t
     v->live = v->q[0] > DV_QUIET;
 }
 
-static __attribute__((noinline)) void dv_snare_run(const dv_coef_t *c, dv_voice_t *v, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_snare_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                   int32_t * restrict y, uint32_t n)
 {
     uint32_t i, p0 = v->ph[0], p1 = v->ph[1], eg = v->e[0], es = v->e[1], ek = v->e[2], gs = c->span[0] >> 16;
-    int32_t a, d, lp = v->s[2];
+    int32_t a, d, lp = v->s[2], s0 = v->s[0], s1 = v->s[1], rng = v->rng;
     dv_slow(&v->q[0], c->kb[0], &a, &d);
     for (i = 0; i < n; i++) {
         uint32_t inc = c->inc[0] + gs * eg;
-        int32_t sh, nz = DV_NOISE(v), bp, hp, x;
+        int32_t sh, nz = DV_NOISE_R(rng), bp, hp, x;
         eg = (eg * c->k[0]) >> 15;
         p0 += inc;
         p1 += inc + (inc >> 8) * c->click;               /* x (1 + click / 256) */
         sh = sine_i(p0) + ((sine_i(p1) * c->g[0]) >> 15);
         sh = (sh * (int32_t)(es >> 1)) >> 15;
         es = (es * c->k[1]) >> 15;
-        bp = dv_bp(&c->f[0], nz, v->s);
+        bp = dv_bp(&c->f[0], nz, &s0, &s1);
         lp += ((nz - lp) * c->hp) >> 15;
         hp = nz - lp;
         a += d;
@@ -749,27 +754,29 @@ static __attribute__((noinline)) void dv_snare_run(const dv_coef_t *c, dv_voice_
         x = ((sh * c->g[1]) >> 15) + ((x * c->g[2]) >> 15);
         y[i] = softclip((x * 5325) >> 12);               /* x1.3 */
     }
-    v->ph[0] = p0, v->ph[1] = p1, v->e[0] = eg, v->e[1] = es, v->e[2] = ek, v->s[2] = lp;
+    v->ph[0] = p0, v->ph[1] = p1, v->e[0] = eg, v->e[1] = es, v->e[2] = ek;
+    v->s[0] = s0, v->s[1] = s1, v->s[2] = lp, v->rng = rng;
     v->live = v->q[0] > DV_QUIET || es > 4u;
 }
 
-static __attribute__((noinline)) void dv_clap_run(const dv_coef_t *c, dv_voice_t *v, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_clap_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                  int32_t * restrict y, uint32_t n)
 {
-    uint32_t i, et = v->e[0], cnt = v->n;
-    int32_t a, d, lp = v->s[2];
-    if (v->cnt == 0 && v->q[1] == 0) {                   /* the last tooth struck: the tail starts */
+    uint32_t i, et = v->e[0], cnt = v->n, teeth = v->cnt;
+    int32_t a, d, lp = v->s[2], s0 = v->s[0], s1 = v->s[1], rng = v->rng;
+    if (teeth == 0 && v->q[1] == 0) {                    /* the last tooth struck: the tail starts */
         v->q[0] = 1 << 30;
         v->q[1] = 1;
     }
     dv_slow(&v->q[0], c->kb[0], &a, &d);
     for (i = 0; i < n; i++) {
-        int32_t nz = DV_NOISE(v), x, env;
-        if (v->cnt && !--cnt) {                          /* the next tooth */
+        int32_t nz = DV_NOISE_R(rng), x, env;
+        if (teeth && !--cnt) {                           /* the next tooth */
             et = 65536u;
             cnt = c->hold;
-            v->cnt--;
+            teeth--;
         }
-        x = dv_bp(&c->f[0], nz, v->s);
+        x = dv_bp(&c->f[0], nz, &s0, &s1);
         lp += ((nz - lp) * c->hp) >> 15;
         x += ((nz - lp) * c->g[0]) >> 15;
         a += d;
@@ -777,36 +784,38 @@ static __attribute__((noinline)) void dv_clap_run(const dv_coef_t *c, dv_voice_t
         et = (et * c->k[0]) >> 15;
         y[i] = (x * (env >> 1)) >> 14;
     }
-    v->e[0] = et, v->n = (uint16_t)cnt, v->s[2] = lp;
-    v->live = v->cnt || v->q[0] > DV_QUIET || et > 4u;
+    v->e[0] = et, v->n = (uint16_t)cnt, v->cnt = (uint16_t)teeth;
+    v->s[0] = s0, v->s[1] = s1, v->s[2] = lp, v->rng = rng;
+    v->live = teeth || v->q[0] > DV_QUIET || et > 4u;
 }
 
 /* the hats: band-pass -> high-pass, + the sizzle (the raw cluster high-passed), x (decay - rise) */
-static __attribute__((noinline)) void dv_hat_run(const dv_coef_t *c, dv_voice_t *v, const int32_t *m, int32_t *y,
-                                                 uint32_t n)
+static __attribute__((noinline)) void dv_hat_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                 const int32_t *m, int32_t *y, uint32_t n)
 {
     uint32_t i, r = v->e[1];
-    int32_t a, d, y1 = v->s[2], x1 = v->s[3], z1 = v->s[4], m1 = (int32_t)v->ph[0];
+    int32_t a, d, s0 = v->s[0], s1 = v->s[1], y1 = v->s[2], x1 = v->s[3], z1 = v->s[4], m1 = (int32_t)v->ph[0];
     dv_slow(&v->q[0], v->choke ? c->kb[1] : c->kb[0], &a, &d);
     for (i = 0; i < n; i++) {
-        int32_t b = dv_bp(&c->f[0], m[i], v->s), x;
+        int32_t mi = m[i], b = dv_bp(&c->f[0], mi, &s0, &s1), x;
         y1 = (c->g[2] * (b - x1) + c->g[3] * y1) >> 14;
-        z1 = (c->g[4] * (m[i] - m1) + c->g[5] * z1) >> 14;
-        x1 = b, m1 = m[i];
+        z1 = (c->g[4] * (mi - m1) + c->g[5] * z1) >> 14;
+        x1 = b, m1 = mi;
         x = y1 + ((z1 * c->g[1]) >> 12);
         a += d;
         y[i] = (x * (((a >> 5) - (int32_t)(r >> 1)) >> 2)) >> 13;   /* (x can pass 2^17: squares flipping
                                                           * together through the sizzle) */
         r = (r * c->k[1]) >> 15;
     }
-    v->e[1] = r, v->s[2] = y1, v->s[3] = x1, v->s[4] = z1, v->ph[0] = (uint32_t)m1;
+    v->e[1] = r, v->s[0] = s0, v->s[1] = s1, v->s[2] = y1, v->s[3] = x1, v->s[4] = z1, v->ph[0] = (uint32_t)m1;
     v->live = v->q[0] > DV_QUIET;
 }
 
-static __attribute__((noinline)) void dv_tom_run(const dv_coef_t *c, dv_voice_t *v, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_tom_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                 int32_t * restrict y, uint32_t n)
 {
     uint32_t i, ph = v->ph[0], es = v->e[0], bs = c->span[0] >> 16;
-    int32_t a, d, lp = v->s[2];
+    int32_t a, d, lp = v->s[2], rng = v->rng;
     dv_slow(&v->q[0], c->kb[0], &a, &d);
     for (i = 0; i < n; i++) {
         int32_t al, x, nz;
@@ -814,7 +823,7 @@ static __attribute__((noinline)) void dv_tom_run(const dv_coef_t *c, dv_voice_t 
         al = a >> 5;
         ph += c->inc[0] + bs * (uint32_t)((al * al) >> 14);   /* the pitch follows amplitude^2 (Q16) */
         x = (sine_i(ph) * al) >> 15;
-        nz = DV_NOISE(v);
+        nz = DV_NOISE_R(rng);
         lp += ((nz - lp) * c->hp) >> 15;                 /* the stick (low), the slap (high) */
         x += ((((lp * c->g[0]) >> 15) + (((nz - lp) * c->g[2]) >> 15)) * (int32_t)(es >> 1)) >> 15;
         es = (es * c->k[0]) >> 15;
@@ -822,11 +831,12 @@ static __attribute__((noinline)) void dv_tom_run(const dv_coef_t *c, dv_voice_t 
             x = softclip((x * c->g[1]) >> 12);
         y[i] = x;
     }
-    v->ph[0] = ph, v->e[0] = es, v->s[2] = lp;
+    v->ph[0] = ph, v->e[0] = es, v->s[2] = lp, v->rng = rng;
     v->live = v->q[0] > DV_QUIET;
 }
 
-static __attribute__((noinline)) void dv_rim_run(const dv_coef_t *c, dv_voice_t *v, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_rim_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                 int32_t * restrict y, uint32_t n)
 {
     uint32_t i, p0 = v->ph[0], p1 = v->ph[1], e = v->e[0];
     for (i = 0; i < n; i++) {
@@ -842,51 +852,54 @@ static __attribute__((noinline)) void dv_rim_run(const dv_coef_t *c, dv_voice_t 
     v->live = e > 4u;
 }
 
-static __attribute__((noinline)) void dv_bell_run(const dv_coef_t *c, dv_voice_t *v, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_bell_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                  int32_t * restrict y, uint32_t n)
 {
     uint32_t i, p0 = v->ph[0], p1 = v->ph[1], e = v->e[0];
-    int32_t a, d;
+    int32_t a, d, s0 = v->s[0], s1 = v->s[1];
     dv_slow(&v->q[0], c->kb[0], &a, &d);
     for (i = 0; i < n; i++) {
         int32_t x;
         p0 += c->inc[0];
         p1 += c->inc[1];
         x = (int32_t)((p0 >> 31) + (p1 >> 31)) * 16384 - 16384;   /* two squares, +-16384 each */
-        x = dv_bp(&c->f[0], x, v->s) + ((x * c->g[1]) >> 15);
+        x = dv_bp(&c->f[0], x, &s0, &s1) + ((x * c->g[1]) >> 15);
         a += d;
         y[i] = (x * (((a >> 5) + (((int32_t)(e >> 1) * c->g[0]) >> 15)) >> 2)) >> 13;
         e = (e * c->k[0]) >> 15;
     }
-    v->ph[0] = p0, v->ph[1] = p1, v->e[0] = e;
+    v->ph[0] = p0, v->ph[1] = p1, v->e[0] = e, v->s[0] = s0, v->s[1] = s1;
     v->live = v->q[0] > DV_QUIET;
 }
 
-static __attribute__((noinline)) void dv_cym_run(const dv_coef_t *c, dv_voice_t *v, const int32_t *m, int32_t *y,
-                                                 uint32_t n)
+static __attribute__((noinline)) void dv_cym_run(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                 const int32_t *m, int32_t *y, uint32_t n)
 {
     uint32_t i;
-    int32_t a, d, b, e;
+    int32_t a, d, b, e, s0 = v->s[0], s1 = v->s[1], s2 = v->s[2], s3 = v->s[3];
     dv_slow(&v->q[0], c->kb[0], &a, &d);
     dv_slow(&v->q[1], c->kb[1], &b, &e);
     for (i = 0; i < n; i++) {
-        int32_t hi = dv_bp(&c->f[0], m[i], v->s), lo = dv_bp(&c->f[1], m[i], v->s + 2), r, s;
+        int32_t mi = m[i], hi = dv_bp(&c->f[0], mi, &s0, &s1), lo = dv_bp(&c->f[1], mi, &s2, &s3), r, s;
         a += d;
         b += e;
         r = a >> 5;
         s = (b >> 5) * c->g[2] >> 15;
         y[i] = ((((hi * ((r + s) >> 1)) >> 15) * c->g[0]) >> 15) + ((((lo * s) >> 15) * c->g[1]) >> 15);
     }
+    v->s[0] = s0, v->s[1] = s1, v->s[2] = s2, v->s[3] = s3;
     v->live = v->q[0] > DV_QUIET;
 }
 
 /* a model kit's metal: the source (c->span[0], Q15) and white noise (c->span[1]) mixed into y */
-static __attribute__((noinline)) void dv_metal_mix(const dv_coef_t *c, dv_voice_t *v, const int32_t *m, int32_t *y,
-                                                   uint32_t n)
+static __attribute__((noinline)) void dv_metal_mix(const dv_coef_t * restrict c, dv_voice_t * restrict v,
+                                                   const int32_t * restrict m, int32_t * restrict y, uint32_t n)
 {
     uint32_t i;
-    int32_t gm = (int32_t)c->span[0], gn = (int32_t)c->span[1];
+    int32_t gm = (int32_t)c->span[0], gn = (int32_t)c->span[1], rng = v->rng;
     for (i = 0; i < n; i++)
-        y[i] = (m[i] * gm + DV_NOISE(v) * gn) >> 15;
+        y[i] = (m[i] * gm + DV_NOISE_R(rng) * gn) >> 15;
+    v->rng = rng;
 }
 
 /* ------------------------------------------------------------------- the API --- */
@@ -903,7 +916,7 @@ static void dv_choke(dv_voice_t *v) { v->choke = 1; }
 static uint32_t dv_uses_metal(uint32_t type) { return type == DVT_HATC || type == DVT_HATO || type == DVT_CYM; }
 
 /* a hit: every state from rest (phases, filters, noise seed), so that each hit renders the same */
-static void dv_strike(const dv_coef_t *c, dv_voice_t *v)
+static __attribute__((noinline)) void dv_strike(const dv_coef_t *c, dv_voice_t *v)
 {
     dv_init(v, c->type);
     v->live = 1;
@@ -929,11 +942,12 @@ static void dv_strike(const dv_coef_t *c, dv_voice_t *v)
 }
 
 /* the voice at its level (c->out), Q15, under full scale: linear to -6 dBFS, a soft knee above */
-static __attribute__((noinline)) void dv_out(const dv_coef_t *c, int32_t *y, uint32_t n)
+static __attribute__((noinline)) void dv_out(const dv_coef_t * restrict c, int32_t * restrict y, uint32_t n)
 {
     uint32_t i;
+    int32_t outg = c->out;
     for (i = 0; i < n; i++) {
-        int32_t s = (y[i] * c->out) >> 12, a = s < 0 ? -s : s;
+        int32_t s = (y[i] * outg) >> 12, a = s < 0 ? -s : s;
         if (a > 16384) {
             a = 16384 + (softclip((a - 16384) * 2) >> 1);   /* (at most 32179) */
             s = s < 0 ? -a : a;
@@ -994,7 +1008,8 @@ static void dv_run(const dv_coef_t *c, dv_voice_t *v, const int32_t *metal, int3
 /* the run a type plays through (DVT_*): itself, or its model kit's lane's */
 static uint32_t dv_run_type(uint32_t type)
 {
-    return DV_KITOF(type) - 1u < DV_NKIT ? DV_KIT[DV_KITOF(type) - 1u][type & 7u].run : type < DVT_COUNT ? type : 0u;
+    uint32_t kit = DV_KITOF(type) - 1u;
+    return kit < DV_NKIT ? DV_KIT[kit][type & 7u].run : type < DVT_COUNT ? type : 0u;
 }
 
 /* the designed parameters of a type (LEVEL 100, no accent); a model kit's lane: 64 each */

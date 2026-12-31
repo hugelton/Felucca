@@ -157,12 +157,18 @@ static void up_bank_check(uint32_t b, int len)
     }
 }
 
-/* the record's values in today's P_* order (mapped by count, see above); def = the defaults */
+/* the record's values in today's P_* order (mapped by count, see above); def = the defaults (0: TP[].def) */
 static void up_params(const up_rec_t *r, int16_t *out, const int16_t *def)
 {
-    int16_t values[UP_PMAX * 2u];
-    for (uint32_t i = 0; i < r->np && i < NELEM(values); i++) values[i] = up_value(r, i);
-    params_by_count(out, values, r->np, def);
+    uint32_t i, nc = r->np - 8u;
+    for (i = 0; i < P_E0; i++)
+#ifndef UP_HOST
+        out[i] = i < nc ? up_value(r, i) : def ? def[i] : TP[i].def;
+#else
+        out[i] = i < nc ? up_value(r, i) : def[i];
+#endif
+    for (i = 0; i < 8u; i++)
+        out[P_E0 + i] = up_value(r, nc + i);
 }
 
 static int up_name_ok(const uint8_t *s, uint32_t n)   /* 1..12 printable ASCII */
@@ -274,11 +280,8 @@ static int up_parse(const uint8_t *a, uint32_t na, up_rec_t *r, uint32_t *slot)
 #ifndef UP_HOST
 static void up_values(const up_rec_t *r, int16_t *v)   /* mapped and clamped for its engine */
 {
-    int16_t def[P_COUNT];
     uint32_t i;
-    for (i = 0; i < P_COUNT; i++)
-        def[i] = param_desc_of(r->engine, i)->def;
-    up_params(r, v, def);
+    up_params(r, v, 0);
     if (r->ver == 1u && ENGINES[r->engine] == &ENG_PHYS)   /* (before 1.0: MODEL 2 was DUST) */
         phys_legacy(&v[P_E0]);
     for (i = 0; i < P_COUNT; i++)

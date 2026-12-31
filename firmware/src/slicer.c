@@ -107,58 +107,72 @@ static inline __attribute__((always_inline)) void sl_seg(const track_t *t, sl_t 
     int32_t depth = t->p[P_SLDEPTH] * 258;          /* Q15, 0..32766 */
     int32_t tc = mode == SL_GATE && !s->bit ? depth : 0;           /* gate closure of this step */
     int32_t tn = mode == SL_GATE && !nbit ? depth : 0;             /* .. of the next one */
-    int32_t tw = mode == SL_STUT && s->loop ? depth : 0;           /* repeat level */
+    uint32_t pos = s->pos, len = s->len, loop = s->loop, rp = s->rp, rec = s->rec;
+    int32_t tw = mode == SL_STUT && loop ? depth : 0;              /* repeat level */
+    int32_t gc = s->gc, w = s->w, half = s->half;
+    uint8_t rec_on = s->rec_on;
     for (j = 0; j < m; j++) {
         int32_t x = b[j], y, tg = tc;
-        uint32_t left = s->len - s->pos - j;        /* samples to the step end, >= 1 */
+        uint32_t left = len - pos - j;              /* samples to the step end, >= 1 */
         if (left <= (uint32_t)SL_RAMP && tn > tg)
             tg = tn;                                /* close by the boundary */
-        s->gc += clamp(tg - s->gc, -SL_SLOPE, SL_SLOPE);
-        s->w += clamp(tw - s->w, -SL_SLOPE, SL_SLOPE);
-        y = s->gc ? x - mulq16(x, (uint32_t)s->gc << 1) : x;
+        gc += clamp(tg - gc, -SL_SLOPE, SL_SLOPE);
+        w += clamp(tw - w, -SL_SLOPE, SL_SLOPE);
+        y = gc ? x - mulq16(x, (uint32_t)gc << 1) : x;
         if (sd) {
             int32_t z = sd[j];
-            if (s->gc)
-                z -= mulq16(z, (uint32_t)s->gc << 1);
-            if (s->w)
-                z -= mulq16(z, (uint32_t)s->w << 1);
+            if (gc)
+                z -= mulq16(z, (uint32_t)gc << 1);
+            if (w)
+                z -= mulq16(z, (uint32_t)w << 1);
             sd[j] = z;
         }
-        if (s->rec_on) {                            /* 2:1, the pair's mean; Q15 >> 2 (the mix's headroom) */
-            if ((s->pos + j) & 1u) {
-                buf[s->rec] = (int16_t)clamp((s->half + x) >> 3, -32768, 32767);
-                if (++s->rec >= SL_LEN)
-                    s->rec_on = 0;
+        if (rec_on) {                               /* 2:1, the pair's mean; Q15 >> 2 (the mix's headroom) */
+            if ((pos + j) & 1u) {
+                buf[rec] = (int16_t)clamp((half + x) >> 3, -32768, 32767);
+                if (++rec >= SL_LEN)
+                    rec_on = 0;
             } else {
-                s->half = x;
+                half = x;
             }
         }
-        if (s->loop) {                              /* the repeat, windowed, read between samples */
-            uint32_t rp = s->rp, e = s->loop - 1u - rp;
-            int32_t r = buf[rp >> 1];
-            if (rp & 1u)
-                r = (r + buf[((rp >> 1) + 1u) & (SL_LEN - 1u)]) >> 1;
+        if (loop) {                                 /* the repeat, windowed, read between samples */
+            uint32_t rpos = rp, e = loop - 1u - rpos;
+            int32_t r = buf[rpos >> 1];
+            if (rpos & 1u)
+                r = (r + buf[((rpos >> 1) + 1u) & (SL_LEN - 1u)]) >> 1;
             r <<= 2;
-            if (rp < e)
-                e = rp;
+            if (rpos < e)
+                e = rpos;
             if (left - 1u < e)
                 e = left - 1u;
             if (e < (uint32_t)SL_RAMP)
                 r = (r * (int32_t)e) >> SL_RAMP_LOG2;
-            if (++s->rp >= s->loop)
-                s->rp = 0;
-            y += mulq16(r - y, (uint32_t)s->w << 1);
-        } else if (s->w) {
-            y -= mulq16(y, (uint32_t)s->w << 1);    /* (the repeat ended on a boundary: it is 0 there) */
+            if (++rp >= loop)
+                rp = 0;
+            y += mulq16(r - y, (uint32_t)w << 1);
+        } else if (w) {
+            y -= mulq16(y, (uint32_t)w << 1);       /* (the repeat ended on a boundary: it is 0 there) */
         }
         b[j] = y;
     }
+    s->rp = rp;
+    s->rec = rec;
+    s->gc = gc;
+    s->w = w;
+    s->half = half;
+    s->rec_on = rec_on;
+}
+
+static __attribute__((noinline)) void sl_seg_mono(const track_t *t, sl_t *s, int16_t *buf, int32_t *b, uint32_t m)
+{
+    sl_seg(t, s, buf, b, 0, m);
 }
 
 /* the step clock over n samples and the SLICER on b (0: the clock only, the track is silent) */
 static void slicer_track(const track_t *t, int32_t *b, uint32_t n)
 {
-    uint32_t k = (uint32_t)(t - trk), i = 0;
+    uint32_t k = trk_idx(t), i = 0;
     sl_t *s = &sl[k];
     int act = b && (t->p[P_SLCR] != SL_OFF || s->gc || s->w);
     while (i < n) {
@@ -169,7 +183,7 @@ static void slicer_track(const track_t *t, int32_t *b, uint32_t n)
         if (m > n - i)
             m = n - i;
         if (act)
-            sl_seg(t, s, sl_buf[k], b + i, 0, m);
+            sl_seg_mono(t, s, sl_buf[k], b + i, m);
         s->pos += m;
         i += m;
     }
@@ -178,7 +192,7 @@ static void slicer_track(const track_t *t, int32_t *b, uint32_t n)
 /* slicer_track with SPREAD's side signal sd (fx.c mix_spread; b != 0) */
 static __attribute__((noinline)) void slicer_track_sd(const track_t *t, int32_t *b, int32_t *sd, uint32_t n)
 {
-    uint32_t k = (uint32_t)(t - trk), i = 0;
+    uint32_t k = trk_idx(t), i = 0;
     sl_t *s = &sl[k];
     int act = t->p[P_SLCR] != SL_OFF || s->gc || s->w;
     while (i < n) {
@@ -196,8 +210,8 @@ static __attribute__((noinline)) void slicer_track_sd(const track_t *t, int32_t 
 }
 
 /* a silent part must still be rendered: a repeat is playing or fading (fx.c mix_part) */
-static int slicer_busy(const track_t *t)
+static __attribute__((noinline)) int slicer_busy(const track_t *t)
 {
-    const sl_t *s = &sl[t - trk];
+    const sl_t *s = &sl[trk_idx(t)];
     return s->w || (t->p[P_SLCR] == SL_STUT && s->loop);
 }

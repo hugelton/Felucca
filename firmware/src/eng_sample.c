@@ -29,11 +29,11 @@ static const int16_t IMA_STEP[89] = {
     4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350,
     22385, 24623, 27086, 29794, 32767};
 static const int8_t IMA_IDX[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
-/* 2^(i/192), Q16: pitch ratios in 1/16 semitones, d16 >= -3072 (16 octaves down) */
-static uint32_t pow2_q16(int32_t d16)
+/* 2^(i/192), Q16: pitch ratios in 1/16 semitones, d16 in -3072..5119 (u <= 8191) */
+static __attribute__((noinline)) uint32_t pow2_q16(int32_t d16)
 {
-    uint32_t u = (uint32_t)(d16 + 192 * 16), oct = u / 192u;     /* no loop for negative d16 */
-    uint32_t r = pitch_inc(1600 + u % 192u) / (pitch_inc(1600) >> 16);   /* 2^(d/192) via the pitch table */
+    uint32_t u = (uint32_t)(d16 + 192 * 16), oct = (u * 5462u) >> 20, rem = u - oct * 192u;
+    uint32_t r = pitch_inc(1600u + rem) / (pitch_inc(1600) >> 16);   /* 2^(d/192) via the pitch table */
     return oct >= 16u ? r << (oct - 16u) : r >> (16u - oct);
 }
 
@@ -56,7 +56,7 @@ typedef struct {
     uint32_t data_len, crc, rsv2[2];
     smp_zone_t zone[16];
 } smp_user_hdr_t;                                   /* 32 + 16 x 28 = 480 B, data at +512 */
-static smp_zone_t usr_zone[SMP_USER_SLOTS][16];     /* RAM copy, off rebased onto SMP_DATA */
+static smp_zone_t usr_zone[SMP_USER_SLOTS][16] __attribute__((section(".pool")));     /* RAM copy, off rebased onto SMP_DATA */
 static uint8_t usr_nz[SMP_USER_SLOTS];
 static const char *const SMP_ALL_NAMES[SMP_NALL] = {SMP_SET_NAMES_INIT, "USR1", "USR2", "USR3"};
 
@@ -96,8 +96,10 @@ static void smp_user_scan(uint32_t k)
             z->off += base;
         }
     }
-    for (i = 0; i < 16u; i++)
-        usr_zone[k][i] = i < nz ? zt[i] : (smp_zone_t){0};
+    if (nz)
+        memcpy(usr_zone[k], zt, nz * sizeof zt[0]);
+    if (nz < 16u)
+        memset(&usr_zone[k][nz], 0, (16u - nz) * sizeof zt[0]);
     if (!nz)
         return;
     usr_nz[k] = (uint8_t)nz;
@@ -115,7 +117,7 @@ static void smp_sine(int32_t *out, uint32_t n, const vmod_t *m, int32_t d16, int
     int32_t s = *y;
     for (i = 0; i < n; i++, p += inc) {
         s += mulq15((sine_i(p) >> 1) - s, lp);
-        out[i] += voice_amp(s, m, i) << 1;
+        out[i] += voice_amp(s, m, i) * 2;
     }
     *ph = p;
     *y = s;
@@ -192,6 +194,11 @@ static void sample_note_on(track_t *t, voice_t *v)
         v->s[6] = 2;             /* 2 = no sample data: the sine (smp_sine; ph[0] its phase) */
 }
 
+static inline int32_t smp_drive(int32_t s, int32_t drv)
+{
+    return softclip(s + (((s >> 2) * (drv * 150)) >> 11));   /* = s * drv * 600 / 32768, no overflow */
+}
+
 static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p;
@@ -200,7 +207,8 @@ static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
     int32_t d16 = clamp(m->pitch16 + p[P_E1] * 16 - z->root16, -1536, 576);   /* <= 3 octaves up: bounded decode load */
     uint32_t r = pow2_q16(d16), stepq = (r >> 8) * (z->rate >> 8);   /* Q16 samples per output */
     int32_t bits = p[P_E2], lp = 4000 + ((clamp((p[P_E4] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15);
-    int32_t drv = p[P_E6], sh = bits / 10;
+    int32_t drv = p[P_E6], sh = bits > 0 ? (bits * 205) >> 11 : 0;
+    int32_t s2, s3, done, y, loop = p[P_E3];
     if (v->s[6] == 2) {                               /* no sample data: the sine at the note's pitch + TUNE */
         smp_sine(out, n, m, p[P_E1] * 16, lp, &v->ph[0], &v->s[7]);
         return;
@@ -209,36 +217,44 @@ static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
         v->active = 0;
         return;
     }
-    if (v->ph[0] == 0 && v->ph[1] == 0 && v->s[3] == 0)
-        v->s[3] = sample_next(z, v, p[P_E3]);         /* prime the interpolator */
+    s2 = v->s[2];
+    s3 = v->s[3];
+    done = 0;
+    y = v->s[7];
+    if (v->ph[0] == 0 && frac == 0 && s3 == 0)
+        s3 = sample_next(z, v, loop);                 /* prime the interpolator */
     for (i = 0; i < n; i++) {
         int32_t s;
         frac += stepq;
         while (frac >= 65536u) {
             frac -= 65536u;
-            v->s[2] = v->s[3];
+            s2 = s3;
             if (v->ph[0] >= z->n) {                   /* one-shot reached its end */
-                v->s[6] = 1;
-                v->s[3] = 0;
+                done = 1;
+                s3 = 0;
                 if (frac >= 65536u) {                /* past the last sample-to-zero interval */
-                    v->s[2] = 0;
+                    s2 = 0;
                     frac &= 65535u;
                 }
                 break;
             }
-            v->s[3] = sample_next(z, v, p[P_E3]);
+            s3 = sample_next(z, v, loop);
         }
-        s = v->s[2] + (((v->s[3] - v->s[2]) * (int32_t)(frac >> 1)) >> 15);
+        s = s2 + (((s3 - s2) * (int32_t)(frac >> 1)) >> 15);
         if (sh)                                       /* BITS: 0 = clean, up to 12 bits removed */
-            s = (s >> sh) << sh;
+            s = (s >> sh) * (1 << sh);
         if (drv)
-            s = softclip(s + (((s >> 2) * (drv * 150)) >> 11));   /* = s * drv * 600 / 32768, no overflow */
-        v->s[7] += mulq15(s - v->s[7], lp);           /* gentle tone control (CUT) */
-        out[i] += voice_amp(v->s[7], m, i) << 1;
-        if (v->s[6])
+            s = smp_drive(s, drv);
+        y += mulq15(s - y, lp);                       /* gentle tone control (CUT) */
+        out[i] += voice_amp(y, m, i) * 2;
+        if (done)
             break;
     }
     v->ph[1] = frac;
+    v->s[2] = s2;
+    v->s[3] = s3;
+    v->s[6] = done;
+    v->s[7] = y;
 }
 
 static const engine_t ENG_SAMPLE = {

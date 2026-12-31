@@ -50,6 +50,7 @@ static void fm1_fault(const fm1_crash_t *c)
 }
 
 /* power-on: the parts with their default sounds (TRK_DEF); the sequencers empty */
+static void felucca_init(void) __attribute__((noinline));
 static void felucca_init(void)
 {
     uint32_t i;
@@ -97,6 +98,21 @@ static void boot_leds(void)
     fm1_led_dim_level(settings_leds == LEDS_DIM_LO);
     if (boot_clean && !(ui_prefs & PREF_ANIM_OFF))
         fm1_led_anim_start(settings_leds == LEDS_DIM || settings_leds == LEDS_DIM_LO);
+}
+
+static void enter_uboot_screen(const char *msg, uint32_t pre_ms) __attribute__((noinline));
+static void enter_uboot_screen(const char *msg, uint32_t pre_ms)
+{
+    fm1_audio_stop();
+    scr_wake_now();
+    lcd_fill(0, 0, 240, 240, T_BG);
+    draw_text_box(0, 110, 240, &AF_M, msg, T_THEME, 1);
+    if (pre_ms)
+        fm1_delay_ms(pre_ms);
+    usb_detach();
+    fm1_delay_ms(30);
+    bootguard.pending = 0;                  /* intentional reset: not a failed boot */
+    fm1_enter_uboot();
 }
 
 static void fm1_main(void)
@@ -216,14 +232,7 @@ static void fm1_main(void)
                     ui.force = 1;
                 }
             } else if (fm1_ms - t0 > 5000u) {
-                fm1_audio_stop();
-                scr_wake_now();
-                lcd_fill(0, 0, 240, 240, T_BG);
-                draw_text_box(0, 110, 240, &AF_M, "UBOOT", T_THEME, 1);
-                usb_detach();
-                fm1_delay_ms(30);
-                bootguard.pending = 0;                  /* intentional reset: not a failed boot */
-                fm1_enter_uboot();
+                enter_uboot_screen("UBOOT", 0);
             }
         }
 #if FELUCCA_OTA
@@ -240,15 +249,7 @@ static void fm1_main(void)
         }
 #endif
         if (usb.uboot_req) {                            /* SysEx F0 22 24 35 7D F7 from the host */
-            fm1_audio_stop();
-            scr_wake_now();
-            lcd_fill(0, 0, 240, 240, T_BG);
-            draw_text_box(0, 110, 240, &AF_M, "UBOOT (USB)", T_THEME, 1);
-            fm1_delay_ms(20);
-            usb_detach();
-            fm1_delay_ms(30);
-            bootguard.pending = 0;
-            fm1_enter_uboot();
+            enter_uboot_screen("UBOOT (USB)", 20);
         }
 #if FELUCCA_CDC
         cdc_task();

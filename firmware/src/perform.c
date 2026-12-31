@@ -98,7 +98,7 @@ static volatile uint32_t perf_held;   /* ISR: the effects held (PF_*) */
 static volatile uint8_t perf_latch_on;   /* main: MENU > FX LATCH ON (#40): a key with FX toggles its effect */
 static volatile uint32_t perf_latched;   /* ISR: the effects latched (FX LATCH; main clears it: OCT-, the menu) */
 static volatile uint32_t perf_act;    /* ISR: .. running (a 1/16 one from its start on) */
-static uint32_t perf_ord[PF_N], perf_seq;   /* press order: the last pressed buffer effect plays */
+static uint32_t perf_ord[PF_FLG], perf_seq;   /* press order: the last pressed buffer effect plays */
 
 /* the ZDF state-variable filter at cutoff index i (30 Hz * 2^(i / 7), 0..63: up to 15.4 kHz), k = 1:
  * a1 a2 a3 in Q14 (tools: g = tan(pi fc / fs), a1 = 1 / (1 + g (g + k)), a2 = g a1, a3 = g a2) */
@@ -120,17 +120,18 @@ static const int16_t PF_SVF[64][3] = {
 static struct {
     uint32_t ph, P, split;             /* samples since play; the 1/16; this block: where a 1/16 starts */
     uint32_t act, act0;                /* running after / before split */
-    uint8_t busy, sync, mute;          /* sync: a 1/16 starts with the next block; mute: tracks to ramp */
+    uint8_t busy, sync, mute, thr;     /* sync: 1/16 starts next block; mute: tracks to ramp; thr: throw active */
     /* the buffer */
-    uint8_t mode, src, next, rev;      /* BM_*, the effect it plays (PF_N none), one waiting for the fade, REVERSE */
-    uint8_t state, odd, xrev;          /* LOOP: 0 recording, 1 playing; the sample of a pair; the old loop's */
-    uint32_t len, wr, rp;              /* loop length (samples), frames written, read (samples into the loop) */
-    uint32_t xrp, xlen, xn;            /* the loop it switched from, faded over xn samples */
-    uint32_t tv, dv, tpos;             /* TAPE: speed Q16, its step, read position Q16 frames */
-    uint32_t gp[2], gs[2];             /* FREEZE: grain positions (samples), starts (frames) */
-    uint32_t hph, hinc;                /* OCT UP / DN: tap A's place in the sweep (Q32), its step a sample */
-    int32_t hfb;                       /* .. the shimmer now, Q15 (glides to KNOB 4's a block at a time) */
-    int32_t w, tw, hl, hr;             /* the buffer's share and its target, Q15; the first of a pair */
+    uint8_t mode, src, next, odd;      /* BM_*, effect playing (PF_N none), waiting for fade, sample of a pair */
+    uint32_t wr, len;                  /* frames written, loop/harm length */
+    union {
+        struct { uint32_t rp, xrp, xlen, xn; uint8_t state, rev, xrev; };   /* BM_LOOP */
+        struct { uint32_t tv, dv, tpos; };                                  /* BM_TAPE */
+        struct { uint32_t gp[2], gs[2]; };                                  /* BM_FRZ */
+        struct { uint32_t hph, hinc; };                                     /* BM_HARM */
+    };
+    int32_t hfb;                       /* OCT UP / DN: the shimmer now, Q15 (glides to KNOB 4's a block at a time) */
+    int32_t w, hl, hr;                 /* the buffer's share, Q15; the first of a pair */
     /* the filters, CRUSH, THROW, mutes */
     int32_t lc, hc, la, ha;            /* cutoffs (Q8 index) and shares (Q15) of LPF and HPF */
     int32_t lz[4], hz[4];              /* their states: L ic1 ic2, R ic1 ic2 */
@@ -140,15 +141,14 @@ static struct {
     uint32_t cn;
     int32_t td;                        /* THROW: the share of the dry mix sent, Q15 */
     int32_t rw, ew, rw1, ew1;          /* REV / ECHO THROW: their shares (Q15) at this block's start and end */
-    uint8_t thr;                       /* .. either at work this block (mix_part: perf_throw) */
     int32_t mg[NTRK];                  /* mute gains, Q15 (32768 = open) */
     /* FLANGER, PHASER */
     int32_t fw, pw;                    /* their shares, Q15 */
     uint32_t fwp, fn;                  /* FLANGER: the frame written next; frames written since it started */
     int32_t px[2][PH_ST], py[2][PH_ST], pfb[2];   /* PHASER: each stage's last input and output, L and R; the fed back */
-} pf = {.src = PF_N, .next = PF_N, .lc = PF_TOP, .mg = {32768, 32768, 32768, 32768}};
+} pf;                                  /* (.bss; lazy init in perf_begin on !pf.lc) */
 
-static int16_t fl_buf[FL_LEN][2];      /* FLANGER's line: L R, at half the level (headroom) */
+static int16_t fl_buf[2][FL_LEN] __attribute__((section(".pool")));   /* FLANGER's line: L R, at half the level */
 
 /* the key map in the settings (ui_layer.c: favorites.factory[15][14..23]): white key p's code in 5 bits from bit 5p
  * of b: 0 its default (PF_DEF), 1 none, 2 + e effect e (an unknown code, a later firmware's effect: the default) */
@@ -174,14 +174,15 @@ static void perf_map_put(uint8_t *b, uint32_t p, uint32_t e)
 static const uint8_t PF_DEN[PF_REV + 1] = {2, 4, 8, 2};
 static uint32_t perf_len(uint32_t e) { return e <= PF_REV ? beat_samples() / PF_DEN[e] : 0u; }
 /* the effects that can run at the tempo: a REPEAT / REVERSE longer than the loop cannot */
-static uint32_t perf_avail(void)
+static uint32_t perf_avail_of(uint32_t b)
 {
-    uint32_t e, m = ~0u, b = beat_samples();
+    uint32_t e, m = ~0u;
     for (e = PF_R8; e <= PF_REV; e++)
         if (b > PB_MAX * PF_DEN[e])
             m &= ~PF_BIT(e);
     return m;
 }
+static uint32_t perf_avail(void) { return perf_avail_of(beat_samples()); }
 
 /* seq.c keyboard_block: a layer key down / up (e: PF_*, PF_N = no effect) */
 static void perf_press(uint32_t e, int down)
@@ -191,7 +192,8 @@ static void perf_press(uint32_t e, int down)
     if (perf_latch_on) {                  /* FX LATCH: a press turns it on or off, letting go only ends a hold begun before it */
         if (down) {
             perf_latched ^= PF_BIT(e);
-            perf_ord[e] = ++perf_seq;
+            if (e < PF_FLG)
+                perf_ord[e] = ++perf_seq;
         } else {
             perf_held &= ~PF_BIT(e);      /* (FX LATCH switched on during the hold: the momentary effect ends) */
         }
@@ -199,7 +201,8 @@ static void perf_press(uint32_t e, int down)
     }
     if (down) {
         perf_held |= PF_BIT(e);
-        perf_ord[e] = ++perf_seq;
+        if (e < PF_FLG)
+            perf_ord[e] = ++perf_seq;
     } else {
         perf_held &= ~PF_BIT(e);
     }
@@ -220,7 +223,7 @@ static uint32_t perf_pick(uint32_t a)
 {
     uint32_t e, best = PF_N;
     a &= PF_BUF;
-    for (e = 0; e < PF_M1; e++)
+    for (e = 0; e < PF_FLG; e++)
         if (((a >> e) & 1u) && (best == PF_N || perf_ord[e] - perf_ord[best] < 0x80000000u))
             best = e;
     return best;
@@ -234,9 +237,8 @@ static void perf_buf_start(uint32_t e)
     }
     pf.src = (uint8_t)e;
     pf.next = PF_N;
-    pf.wr = pf.rp = 0;
+    pf.wr = 0;
     pf.odd = 0;
-    pf.xn = 0;
     if (e == PF_TAPE) {
         uint32_t t = beat_samples();
         pf.mode = BM_TAPE;
@@ -261,6 +263,8 @@ static void perf_buf_start(uint32_t e)
         pf.state = 0;
         pf.len = perf_len(e);
         pf.rev = e == PF_REV;
+        pf.rp = 0;
+        pf.xn = 0;
     }
 }
 
@@ -296,35 +300,61 @@ static void perf_buf_select(uint32_t e)
     pf.next = (uint8_t)e;
 }
 
+static void perf_svf_interp(int16_t *dst, int32_t c)
+{
+    int32_t i = c >> 8, f = c & 255;
+    const int16_t *a = PF_SVF[i], *b = PF_SVF[i < 63 ? i + 1 : 63];
+    dst[0] = (int16_t)(a[0] + (((b[0] - a[0]) * f) >> 8));
+    dst[1] = (int16_t)(a[1] + (((b[1] - a[1]) * f) >> 8));
+    dst[2] = (int16_t)(a[2] + (((b[2] - a[2]) * f) >> 8));
+}
+
 /* each block, after the keys (seq.c) and before the parts: what runs, the 1/16, the filters, the mutes.
  * Returns 1 when a stage has something to do */
 static __attribute__((noinline)) int perf_begin(uint32_t n)
 {
-    uint32_t held = perf_kill ? 0u : (perf_held | perf_latched | (perf_solo ? (~(uint32_t)perf_solo & 15u) << PF_M1 : 0u)) & perf_avail();
-    uint32_t q, k, ph0, bnd;
+    uint32_t held = perf_kill ? 0u : (perf_held | perf_latched | (perf_solo ? (~(uint32_t)perf_solo & 15u) << PF_M1 : 0u));
+    uint32_t b = 0, q, k, ph_start;
     int32_t m;
+    if (held & PF_Q) {
+        b = beat_samples();
+        held &= perf_avail_of(b);
+    }
     if (!held && !pf.busy && !(perf_k[0] | perf_k[1] | perf_k[2])) {   /* idle: the clock only */
         pf.ph += n;
         pf.sync = 0;
         perf_act = 0;
         return 0;
     }
-    pf.P = beat_samples() >> 2;
+    if (!pf.lc) {                                   /* one-time lazy init (.bss) */
+        pf.src = pf.next = PF_N;
+        pf.lc = PF_TOP;
+        pf.mg[0] = pf.mg[1] = pf.mg[2] = pf.mg[3] = 32768;
+    }
+    pf.P = (b ? b : beat_samples()) >> 2;
     if (pf.sync) {
         pf.ph = 0;
         pf.sync = 0;
     }
-    ph0 = pf.ph % pf.P;                             /* the 1/16 in this block (n: none) */
-    bnd = ph0 ? (pf.P - ph0 < n ? pf.P - ph0 : n) : 0u;
+    ph_start = pf.ph;
     pf.ph += n;
     pf.act &= held;                                 /* let go: at once */
     pf.act |= held & ~PF_Q;
     pf.act0 = pf.act;
     q = held & PF_Q & ~pf.act;
     pf.split = n;
-    if (q && (!song.playing || bnd < n)) {
-        pf.split = song.playing ? bnd : 0u;
-        pf.act |= q;
+    if (q) {
+        if (!song.playing) {
+            pf.split = 0u;
+            pf.act |= q;
+        } else {
+            uint32_t ph0 = ph_start % pf.P;         /* the 1/16 in this block (n: none) */
+            uint32_t bnd = ph0 ? pf.P - ph0 : 0u;
+            if (bnd < n) {
+                pf.split = bnd;
+                pf.act |= q;
+            }
+        }
     }
     perf_act = pf.act;
     /* the filters: LPF from open down over a bar while its key is held, KNOB 1 left; HPF up, KNOB 1 right */
@@ -348,11 +378,10 @@ static __attribute__((noinline)) int perf_begin(uint32_t n)
             ht = m * (PF_TOP - PF_LOW) / 100;
         pf.lc += clamp(lt - pf.lc, -192, 192);      /* ~45 ms over the range */
         pf.hc += clamp(ht - pf.hc, -192, 192);
-        for (k = 0; k < 3u; k++) {                  /* the coefficients, between two table rows */
-            int32_t i = pf.lc >> 8, f = pf.lc & 255, j = pf.hc >> 8, g = pf.hc & 255;
-            pf.lk[k] = (int16_t)(PF_SVF[i][k] + (((PF_SVF[i < 63 ? i + 1 : 63][k] - PF_SVF[i][k]) * f) >> 8));
-            pf.hk[k] = (int16_t)(PF_SVF[j][k] + (((PF_SVF[j < 63 ? j + 1 : 63][k] - PF_SVF[j][k]) * g) >> 8));
-        }
+        if ((pf.act & PF_BIT(PF_LPF)) || m < 0 || pf.lc < PF_TOP || pf.la)
+            perf_svf_interp(pf.lk, pf.lc);
+        if ((pf.act & PF_BIT(PF_HPF)) || m > 0 || pf.hc > 0 || pf.ha)
+            perf_svf_interp(pf.hk, pf.hc);
     }
     {   /* REV / ECHO THROW: their shares glide (THR_SLOPE a sample) to full while held, back to 0 when let go */
         int32_t s = THR_SLOPE * (int32_t)n;
@@ -375,8 +404,14 @@ static __attribute__((noinline)) void perf_mute(uint32_t k, int32_t *b, uint32_t
 {
     uint32_t i;
     int32_t g = pf.mg[k], t = (pf.act >> (PF_M1 + k)) & 1u ? 0 : 32768;
+    /* Both endpoints are multiples of SL_SLOPE. Even a reversed ramp hits its target exactly. */
+    int32_t delta = t ? SL_SLOPE : -SL_SLOPE;
+    if (!g && !t) {
+        memset(b, 0, n * sizeof(int32_t));
+        return;
+    }
     for (i = 0; i < n; i++) {
-        g += clamp(t - g, -SL_SLOPE, SL_SLOPE);
+        if (g != t) g += delta;
         b[i] = mulq16(b[i], (uint32_t)g << 1);
     }
     pf.mg[k] = g;
@@ -386,8 +421,15 @@ static __attribute__((noinline)) void perf_mute_sd(uint32_t k, int32_t *b, int32
 {
     uint32_t i;
     int32_t g = pf.mg[k], t = (pf.act >> (PF_M1 + k)) & 1u ? 0 : 32768;
+    /* Both endpoints are multiples of SL_SLOPE. Even a reversed ramp hits its target exactly. */
+    int32_t delta = t ? SL_SLOPE : -SL_SLOPE;
+    if (!g && !t) {
+        memset(b, 0, n * sizeof(int32_t));
+        memset(sd, 0, n * sizeof(int32_t));
+        return;
+    }
     for (i = 0; i < n; i++) {
-        g += clamp(t - g, -SL_SLOPE, SL_SLOPE);
+        if (g != t) g += delta;
         b[i] = mulq16(b[i], (uint32_t)g << 1);
         sd[i] = mulq16(sd[i], (uint32_t)g << 1);
     }
@@ -399,15 +441,18 @@ static __attribute__((noinline)) void perf_pre(const int32_t *ml, const int32_t 
                                                uint32_t n)
 {
     uint32_t i;
-    int32_t m = perf_k[2] * 327;
+    int32_t m = perf_k[2] * 327, td = pf.td;
+    if (!td && !m)
+        return;
     for (i = 0; i < n; i++) {
-        pf.td += clamp(m - pf.td, -SL_SLOPE, SL_SLOPE);
-        if (pf.td) {
-            int32_t x = mulq16((ml[i] + mr[i]) >> 1, (uint32_t)pf.td << 1);
+        td += clamp(m - td, -SL_SLOPE, SL_SLOPE);
+        if (td) {
+            int32_t x = mulq16((ml[i] + mr[i]) >> 1, (uint32_t)td << 1);
             sd[i] += x;
             sr[i] += x;
         }
     }
+    pf.td = td;
 }
 
 /* REV THROW / ECHO THROW (1.5.1): track t's reverb / delay send towards full (127) while held, b its signal as its sends
@@ -421,12 +466,17 @@ static __attribute__((noinline)) void perf_throw(const track_t *t, const int32_t
     int32_t lvl = LEVEL_Q12[t->p[P_LEVEL] & 127];
     int32_t rg = 32766 - t->p[P_REV] * 258, dg = 32766 - t->p[P_DLY] * 258;   /* full (127 * 258) less its own */
     int32_t rw = pf.rw, ew = pf.ew, r1 = pf.rw1, e1 = pf.ew1;
+    int do_r = (rw | r1) != 0, do_e = (ew | e1) != 0;
     for (i = 0; i < n; i++) {
         int32_t x = clamp(((b[i] >> 2) * lvl) >> 10, -65536, 65536);   /* (mix_part's xs at a full send) */
-        rw += clamp(r1 - rw, -THR_SLOPE, THR_SLOPE);
-        ew += clamp(e1 - ew, -THR_SLOPE, THR_SLOPE);
-        sr[i] += mulq15(x, mulq16(rg, (uint32_t)rw << 1));
-        sd[i] += mulq15(x, mulq16(dg, (uint32_t)ew << 1));
+        if (do_r) {
+            rw += clamp(r1 - rw, -THR_SLOPE, THR_SLOPE);
+            sr[i] += mulq15(x, (int32_t)(((uint32_t)rg * (uint32_t)rw) >> 15));
+        }
+        if (do_e) {
+            ew += clamp(e1 - ew, -THR_SLOPE, THR_SLOPE);
+            sd[i] += mulq15(x, (int32_t)(((uint32_t)dg * (uint32_t)ew) >> 15));
+        }
     }
 }
 
@@ -593,10 +643,10 @@ static inline void perf_buf(int32_t *pl, int32_t *pr)
             const int16_t *s = &sl_buf[0][0] + 2u * ((f + 1u) & (PB_FRAMES - 1u));
             a = p[0];
             b = s[0];
-            yl = (a + (((b - a) * fr) >> 15)) << 1;
+            yl = (a + (((b - a) * fr) >> 15)) * 2;
             a = p[1];
             b = s[1];
-            yr = (a + (((b - a) * fr) >> 15)) << 1;
+            yr = (a + (((b - a) * fr) >> 15)) * 2;
             env = pf.tv >= 8192u ? 32768 : (int32_t)(pf.tv << 2);   /* the last eighth fades to silence */
             yl = mulq16(yl, (uint32_t)env << 1);
             yr = mulq16(yr, (uint32_t)env << 1);
@@ -618,8 +668,10 @@ static inline void perf_buf(int32_t *pl, int32_t *pr)
         perf_harm(l, r, &yl, &yr);
         on = 2;                                     /* (KNOB 4 is the shimmer: the level stays full) */
     }
-    pf.tw = on && pf.src != PF_N ? on == 2 ? 32768 : 32768 - perf_k[3] * 327 : 0;
-    pf.w += clamp(pf.tw - pf.w, -SL_SLOPE, SL_SLOPE);
+    {
+        int32_t tw = on && pf.src != PF_N ? on == 2 ? 32768 : 32768 - perf_k[3] * 327 : 0;
+        pf.w += clamp(tw - pf.w, -SL_SLOPE, SL_SLOPE);
+    }
     if (pf.w) {
         *pl = pf_mix(l, yl, pf.w);
         *pr = pf_mix(r, yr, pf.w);
@@ -659,39 +711,52 @@ static inline uint32_t pf_tri(uint32_t q)
 /* the share a FLANGER / PHASER fades to: KNOB 4 DEPTH (its shimmer while OCT UP / DN plays: full) */
 static int32_t perf_mod_depth(void) { return (PF_HARM >> perf_pick(perf_act)) & 1u ? 32768 : 32768 - perf_k[3] * 327; }
 
-/* FLANGER on one side c: x in, the line read at the sweep's place q (see the top) */
-static inline int32_t fl_side(uint32_t c, int32_t x, uint32_t q)
+/* FLANGER on one channel (channel-outer, local state cached across all n samples) */
+static __attribute__((noinline)) void perf_flanger_ch(int32_t *b, int16_t *line, uint32_t n, uint32_t q,
+                                                      uint32_t inc, int32_t tw, int32_t *pfw, uint32_t *pfwp,
+                                                      uint32_t *pfn)
 {
-    uint32_t t = pf_tri(q), d = (FL_MIN << 16) + (FL_MAX - FL_MIN) * ((t * t) >> 16);   /* the delay, Q16 samples */
-    int32_t r0 = (int32_t)pf.fwp - (int32_t)(d >> 16), r1, a, v, fr = (int32_t)((d >> 1) & 0x7FFFu);
-    if (r0 < 0)
-        r0 += (int32_t)FL_LEN;
-    r1 = r0 ? r0 - 1 : (int32_t)FL_LEN - 1;
-    a = fl_buf[r0][c];
-    v = a + (((fl_buf[r1][c] - a) * fr) >> 15);
-    fl_buf[pf.fwp][c] = (int16_t)clamp((x >> 1) + softclip(mulq15(v, FL_FB)), -32767, 32767);
-    return pf_mix(x, mulq16((x >> 1) + v, 55706u), pf.fw);   /* (x + delayed) / 2 * 0.85 (v: stored at half) */
+    uint32_t i, fwp = *pfwp, fn = *pfn;
+    int32_t fw = *pfw;
+    for (i = 0; i < n; i++, q += inc) {
+        int32_t x = b[i];
+        uint32_t t = pf_tri(q), d = (FL_MIN << 16) + (FL_MAX - FL_MIN) * ((t * t) >> 16);   /* the delay, Q16 samples */
+        int32_t r0 = (int32_t)fwp - (int32_t)(d >> 16), r1, a, v, fr = (int32_t)((d >> 1) & 0x7FFFu);
+        fw += clamp((fn > FL_MAX + 1u ? tw : 0) - fw, -SL_SLOPE, SL_SLOPE);   /* (heard once it holds 8 ms) */
+        if (r0 < 0)
+            r0 += (int32_t)FL_LEN;
+        r1 = r0 ? r0 - 1 : (int32_t)FL_LEN - 1;
+        a = line[r0];
+        v = a + (((line[r1] - a) * fr) >> 15);
+        line[fwp] = (int16_t)clamp((x >> 1) + softclip(mulq15(v, FL_FB)), -32767, 32767);
+        b[i] = pf_mix(x, mulq16((x >> 1) + v, 55706u), fw);   /* (x + delayed) / 2 * 0.85 (v: stored at half) */
+        if (++fwp >= FL_LEN)
+            fwp = 0;
+        if (fn <= FL_MAX + 1u)
+            fn++;
+    }
+    *pfw = fw;
+    *pfwp = fwp;
+    *pfn = fn;
 }
 /* after CRUSH, while held or fading: FLANGER (noinline, its own loop: the audio ISR's code stays as it was) */
 static __attribute__((noinline)) void perf_flanger(int32_t *bl, int32_t *br, uint32_t n)
 {
-    uint32_t i, c, inc, q = perf_lfo(16u, n, &inc);
-    int32_t tw = pf.act & PF_BIT(PF_FLG) ? perf_mod_depth() : 0, *const b[2] = {bl, br};
+    uint32_t inc, q = perf_lfo(16u, n, &inc), fwp, fn;
+    int32_t tw = pf.act & PF_BIT(PF_FLG) ? perf_mod_depth() : 0, fw;
     if (!pf.fw && !(pf.act & PF_BIT(PF_FLG))) {         /* let go and faded: off, the line empty next time */
         pf.fn = 0;
         return;
     }
     if (!pf.fn)                                         /* (starting: the line empty) */
         memset(fl_buf, 0, sizeof fl_buf);
-    for (i = 0; i < n; i++, q += inc) {
-        pf.fw += clamp((pf.fn > FL_MAX + 1u ? tw : 0) - pf.fw, -SL_SLOPE, SL_SLOPE);   /* (heard once it holds 8 ms) */
-        for (c = 0; c < 2u; c++)                        /* (one call: inlined; the right a quarter of the sweep behind) */
-            b[c][i] = fl_side(c, b[c][i], q - (c << 30));
-        if (++pf.fwp >= FL_LEN)
-            pf.fwp = 0;
-        if (pf.fn <= FL_MAX + 1u)
-            pf.fn++;
-    }
+    fw = pf.fw; fwp = pf.fwp; fn = pf.fn;
+    perf_flanger_ch(bl, fl_buf[0], n, q, inc, tw, &fw, &fwp, &fn);
+    fw = pf.fw; fwp = pf.fwp; fn = pf.fn;
+    perf_flanger_ch(br, fl_buf[1], n, q - 0x40000000u, inc, tw, &fw, &fwp, &fn);   /* right a quarter sweep behind */
+    pf.fw = fw;
+    pf.fwp = fwp;
+    pf.fn = fn;
 }
 
 /* PHASER: the stages' coefficient a (Q14) for a break of 150 Hz * 2^(5 i / 32): a = (g - 1) / (g + 1), g = tan(pi f / fs) */
@@ -706,100 +771,128 @@ static int32_t ph_coef(uint32_t q)
     uint32_t t = pf_tri(q), i = t >> 11;
     return PH_A[i] + (((PH_A[i + 1u] - PH_A[i]) * (int32_t)(t & 2047u)) >> 11);
 }
-/* PHASER on one side c: x in, the stages' coefficient a (rounded: no DC creeping in through the low breaks) */
-static inline int32_t ph_side(uint32_t c, int32_t x, int32_t a)
+/* PHASER on one channel (channel-outer, 4 stages unrolled in registers, zero nested loops) */
+static __attribute__((noinline)) int32_t perf_phaser_ch(int32_t *b, uint32_t n, int32_t a, int32_t tw, int32_t pw,
+                                                        int32_t *px, int32_t *py, int32_t *pfb)
 {
-    int32_t xs = clamp((x + 2) >> 2, -16383, 16383), u = xs + ((pf.pfb[c] * PH_FB + 16384) >> 15), y = u;
-    uint32_t s;
-    for (s = 0; s < PH_ST; s++) {                       /* y = a (u - y1) + u1 */
-        y = clamp(pf.px[c][s] + ((a * (u - pf.py[c][s]) + 8192) >> 14), -65535, 65535);
-        pf.px[c][s] = u;
-        pf.py[c][s] = y;
-        u = y;
+    uint32_t i;
+    int32_t x0 = px[0], x1 = px[1], x2 = px[2], x3 = px[3];
+    int32_t y0 = py[0], y1 = py[1], y2 = py[2], y3 = py[3];
+    int32_t fb = *pfb;
+    _Static_assert(PH_ST == 4u, "PH_ST == 4");
+    for (i = 0; i < n; i++) {
+        int32_t x = b[i], xs = clamp((x + 2) >> 2, -16383, 16383), u = xs + ((fb * PH_FB + 16384) >> 15), y;
+        pw += clamp(tw - pw, -SL_SLOPE, SL_SLOPE);
+        y = clamp(x0 + ((a * (u - y0) + 8192) >> 14), -65535, 65535); x0 = u; y0 = y; u = y;
+        y = clamp(x1 + ((a * (u - y1) + 8192) >> 14), -65535, 65535); x1 = u; y1 = y; u = y;
+        y = clamp(x2 + ((a * (u - y2) + 8192) >> 14), -65535, 65535); x2 = u; y2 = y; u = y;
+        y = clamp(x3 + ((a * (u - y3) + 8192) >> 14), -65535, 65535); x3 = u; y3 = y;
+        fb = clamp(y, -32767, 32767);
+        u = xs + y;                                     /* (x + y) / 2 * 0.9, x 4 (>> 2 above): (x + y) * 1.8 */
+        b[i] = pf_mix(x, u + mulq16(u, 52429u), pw);
     }
-    pf.pfb[c] = clamp(y, -32767, 32767);
-    u = xs + y;                                         /* (x + y) / 2 * 0.9, x 4 (>> 2 above): (x + y) * 1.8 */
-    return pf_mix(x, u + mulq16(u, 52429u), pf.pw);
+    px[0] = x0; px[1] = x1; px[2] = x2; px[3] = x3;
+    py[0] = y0; py[1] = y1; py[2] = y2; py[3] = y3;
+    *pfb = fb;
+    return pw;
 }
 /* after FLANGER, while held or fading: PHASER (noinline, as FLANGER). The coefficients a block at a time (at its
  * middle: 2.9 ms at most, the sweep moves 1 % in frequency meanwhile) */
 static __attribute__((noinline)) void perf_phaser(int32_t *bl, int32_t *br, uint32_t n)
 {
-    uint32_t i, c, inc, q = perf_lfo(8u, n, &inc) + (n >> 1) * inc;
-    int32_t tw = pf.act & PF_BIT(PF_PHS) ? perf_mod_depth() : 0, *const b[2] = {bl, br};
-    int32_t a[2] = {ph_coef(q), ph_coef(q - 0x40000000u)};   /* (the right a quarter of the sweep behind) */
-    if (!pf.pw) {                                       /* starting: the stages from rest */
+    uint32_t inc, q = perf_lfo(8u, n, &inc) + (n >> 1) * inc;
+    int32_t tw = pf.act & PF_BIT(PF_PHS) ? perf_mod_depth() : 0, pw0 = pf.pw;
+    if (!pw0) {                                         /* starting: the stages from rest */
         memset(pf.px, 0, sizeof pf.px);
         memset(pf.py, 0, sizeof pf.py);
         pf.pfb[0] = pf.pfb[1] = 0;
     }
+    perf_phaser_ch(bl, n, ph_coef(q), tw, pw0, pf.px[0], pf.py[0], &pf.pfb[0]);
+    pf.pw = perf_phaser_ch(br, n, ph_coef(q - 0x40000000u), tw, pw0, pf.px[1], pf.py[1], &pf.pfb[1]);
+}
+
+/* buffer-effect pass of perf_block (noinline: skipped when no buffer effect is active or fading) */
+static __attribute__((noinline)) void perf_buf_pass(int32_t *bl, int32_t *br, uint32_t n)
+{
+    uint32_t i;
+    if (pf.split)
+        perf_switch(pf.act0);
+    pf.hfb += clamp(perf_k[3] * HB_FB - pf.hfb, -512, 512);   /* OCT UP / DN's shimmer glides (~40 ms) */
     for (i = 0; i < n; i++) {
-        pf.pw += clamp(tw - pf.pw, -SL_SLOPE, SL_SLOPE);
-        for (c = 0; c < 2u; c++)
-            b[c][i] = ph_side(c, b[c][i], a[c]);
+        if (i == pf.split)
+            perf_switch(pf.act);
+        if (pf.mode != BM_NONE)
+            perf_buf(&bl[i], &br[i]);
     }
 }
 
 /* after the master level: the buffer effect, LPF, HPF, CRUSH on l / r (stereo, Q15) */
 static __attribute__((noinline)) void perf_block(int32_t *bl, int32_t *br, uint32_t n)
 {
-    uint32_t i, a = pf.act0, sh, hold;
-    int32_t c = perf_k[1], lt, ht, ct;
+    uint32_t i;
+    int32_t k0 = perf_k[0], c = perf_k[1], lt, ht, ct;
     if (c)
         pf.cc = c;
     ct = c ? 32768 : 0;
-    sh = 4u + (uint32_t)pf.cc * 7u / 100u;
-    hold = sh - 3u;
-    if (pf.split)
-        perf_switch(a);
-    pf.hfb += clamp(perf_k[3] * HB_FB - pf.hfb, -512, 512);   /* OCT UP / DN's shimmer glides (~40 ms) */
-    for (i = 0; i < n; i++) {
-        int32_t l = bl[i], r = br[i];
-        if (i == pf.split) {
-            a = pf.act;
-            perf_switch(a);
-        }
-        if (pf.mode != BM_NONE)
-            perf_buf(&l, &r);
-        lt = (a & PF_BIT(PF_LPF)) || perf_k[0] < 0 || pf.lc < PF_TOP ? 32768 : 0;
-        pf.la += clamp(lt - pf.la, -SL_SLOPE, SL_SLOPE);
-        if (pf.la) {
-            int32_t fl = pf_svf(clamp(l >> 2, -32767, 32767), &pf.lz[0], pf.lk, 0) << 2;
-            int32_t fr = pf_svf(clamp(r >> 2, -32767, 32767), &pf.lz[2], pf.lk, 0) << 2;
-            l = pf_mix(l, fl, pf.la);
-            r = pf_mix(r, fr, pf.la);
-        } else {
-            pf.lz[0] = pf.lz[1] = pf.lz[2] = pf.lz[3] = 0;
-        }
-        ht = (a & PF_BIT(PF_HPF)) || perf_k[0] > 0 || pf.hc > 0 ? 32768 : 0;
-        pf.ha += clamp(ht - pf.ha, -SL_SLOPE, SL_SLOPE);
-        if (pf.ha) {
-            int32_t fl = pf_svf(clamp(l >> 2, -32767, 32767), &pf.hz[0], pf.hk, 1) << 2;
-            int32_t fr = pf_svf(clamp(r >> 2, -32767, 32767), &pf.hz[2], pf.hk, 1) << 2;
-            l = pf_mix(l, fl, pf.ha);
-            r = pf_mix(r, fr, pf.ha);
-        } else {
-            pf.hz[0] = pf.hz[1] = pf.hz[2] = pf.hz[3] = 0;
-        }
-        {   /* CRUSH: fewer bits, a held sample (KNOB 2) */
-            pf.cw += clamp(ct - pf.cw, -SL_SLOPE, SL_SLOPE);
-            if (pf.cw) {
-                if (++pf.cn >= hold) {
-                    pf.cn = 0;
-                    pf.chl = ((l >> sh) << sh) + (1 << (sh - 1u));
-                    pf.chr = ((r >> sh) << sh) + (1 << (sh - 1u));
-                }
-                l = pf_mix(l, pf.chl, pf.cw);
-                r = pf_mix(r, pf.chr, pf.cw);
+    if (pf.mode != BM_NONE || ((pf.act0 | pf.act) & PF_BUF))
+        perf_buf_pass(bl, br, n);
+    lt = (pf.act & PF_BIT(PF_LPF)) || k0 < 0 || pf.lc < PF_TOP ? 32768 : 0;
+    if (lt || pf.la) {
+        int32_t la = pf.la;
+        for (i = 0; i < n; i++) {
+            la += clamp(lt - la, -SL_SLOPE, SL_SLOPE);
+            if (la) {
+                int32_t fl = pf_svf(clamp(bl[i] >> 2, -32767, 32767), &pf.lz[0], pf.lk, 0) * 4;
+                int32_t fr = pf_svf(clamp(br[i] >> 2, -32767, 32767), &pf.lz[2], pf.lk, 0) * 4;
+                bl[i] = pf_mix(bl[i], fl, la);
+                br[i] = pf_mix(br[i], fr, la);
+            } else {
+                pf.lz[0] = pf.lz[1] = pf.lz[2] = pf.lz[3] = 0;
             }
         }
-        bl[i] = l;
-        br[i] = r;
+        pf.la = la;
+    }
+    ht = (pf.act & PF_BIT(PF_HPF)) || k0 > 0 || pf.hc > 0 ? 32768 : 0;
+    if (ht || pf.ha) {
+        int32_t ha = pf.ha;
+        for (i = 0; i < n; i++) {
+            ha += clamp(ht - ha, -SL_SLOPE, SL_SLOPE);
+            if (ha) {
+                int32_t fl = pf_svf(clamp(bl[i] >> 2, -32767, 32767), &pf.hz[0], pf.hk, 1) * 4;
+                int32_t fr = pf_svf(clamp(br[i] >> 2, -32767, 32767), &pf.hz[2], pf.hk, 1) * 4;
+                bl[i] = pf_mix(bl[i], fl, ha);
+                br[i] = pf_mix(br[i], fr, ha);
+            } else {
+                pf.hz[0] = pf.hz[1] = pf.hz[2] = pf.hz[3] = 0;
+            }
+        }
+        pf.ha = ha;
+    }
+    if (ct || pf.cw) {                              /* CRUSH: fewer bits, a held sample (KNOB 2) */
+        uint32_t sh = 4u + (((uint32_t)pf.cc * 7u * 656u) >> 16), hold = sh - 3u, cn = pf.cn;
+        uint32_t mask = ~((1u << sh) - 1u);
+        int32_t half = 1 << (sh - 1u), cw = pf.cw, chl = pf.chl, chr = pf.chr;
+        for (i = 0; i < n; i++) {
+            cw += clamp(ct - cw, -SL_SLOPE, SL_SLOPE);
+            if (cw) {
+                if (++cn >= hold) {
+                    cn = 0;
+                    chl = (int32_t)((uint32_t)bl[i] & mask) + half;
+                    chr = (int32_t)((uint32_t)br[i] & mask) + half;
+                }
+                bl[i] = pf_mix(bl[i], chl, cw);
+                br[i] = pf_mix(br[i], chr, cw);
+            }
+        }
+        pf.cw = cw;
+        pf.cn = cn;
+        pf.chl = chl;
+        pf.chr = chr;
     }
     if ((pf.act & PF_BIT(PF_FLG)) || pf.fw || pf.fn)
         perf_flanger(bl, br, n);
     if ((pf.act & PF_BIT(PF_PHS)) || pf.pw)
         perf_phaser(bl, br, n);
     pf.busy = pf.act || pf.mode != BM_NONE || pf.w || pf.la || pf.ha || pf.cw || pf.td || pf.mute || pf.fw || pf.pw || pf.thr ||
-              pf.fn || perf_k[0] || perf_k[1] || perf_k[2];
+              pf.fn || k0 || c || perf_k[2];
 }

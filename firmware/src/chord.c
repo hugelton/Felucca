@@ -38,7 +38,7 @@ static int chord_kit(const track_t *t)
 
 /* the tones of the chord (semitones above *root, ascending, iv[0] = 0) -> their number; DIA may move *root
  * down onto the scale */
-static uint32_t chord_tones(const track_t *t, uint32_t mode, int32_t *root, int32_t *iv)
+static uint32_t chord_tones(const track_t *t, uint32_t mode, int32_t *root, int8_t *iv)
 {
     uint32_t n = 0, i;
     if (mode >= CH_MAJ) {
@@ -47,21 +47,25 @@ static uint32_t chord_tones(const track_t *t, uint32_t mode, int32_t *root, int3
         return n;
     }
     {
-        uint32_t mask = scale_mask(t), deg[12], c = 0, at = 0, guard = 12;
+        uint32_t mask = scale_mask(t), c = 0, at = 0, guard = 12, pc;
+        uint8_t deg[12];
         int32_t r = t->p[P_ROOT];
         if (mask == 0xFFFu)
             mask = SCALE_MASK[1];                       /* CHR: no key of its own, the major scale of ROOT */
-        while (guard-- && !((mask >> (uint32_t)((*root - r + 120) % 12)) & 1u))
+        pc = (uint32_t)(*root - r + 120) % 12u;
+        while (guard-- && !((mask >> pc) & 1u)) {
             (*root)--;                                  /* outside the scale: the scale note below */
+            pc = pc ? pc - 1u : 11u;
+        }
         for (i = 0; i < 12u; i++)
             if ((mask >> i) & 1u) {
-                if (i == (uint32_t)((*root - r + 120) % 12))
+                if (i == pc)
                     at = c;
-                deg[c++] = i;
+                deg[c++] = (uint8_t)i;
             }
         for (i = 0; i < (mode == CH_DIA7 ? 4u : 3u); i++) {   /* every other note of the scale */
             uint32_t k = at + 2u * i;
-            iv[n++] = (int32_t)deg[k % c] + 12 * (int32_t)(k / c) - (int32_t)deg[at];
+            iv[n++] = (int8_t)((int32_t)deg[k % c] + 12 * (int32_t)(k / c) - (int32_t)deg[at]);
         }
         return n;
     }
@@ -70,9 +74,10 @@ static uint32_t chord_tones(const track_t *t, uint32_t mode, int32_t *root, int3
 /* the chord on note `root` as track t plays it now -> out (ascending), the number of notes (1..CHORD_MAX);
  * *rp its root, *maskp its tones above the root (bit i: i semitones; 0 = no chord). The root alone when CHRD
  * is OFF, on a kit, or for MONO / LEGATO / UNISON (their chord's root) */
-static uint32_t chord_make(const track_t *t, uint32_t root, uint8_t *out, int32_t *rp, uint16_t *maskp)
+static __attribute__((noinline)) uint32_t chord_make(const track_t *t, uint32_t root, uint8_t *out, int32_t *rp, uint16_t *maskp)
 {
-    int32_t iv[CHORD_MAX + 1u], r = (int32_t)root, x;
+    int8_t iv[CHORD_MAX + 1u];
+    int32_t r = (int32_t)root, x;
     uint32_t mode = (uint32_t)t->p[P_CHRD], n, i, j, m = 0;
     uint16_t mask = 0;
     *rp = r;
@@ -82,8 +87,12 @@ static uint32_t chord_make(const track_t *t, uint32_t root, uint8_t *out, int32_
         return 1;
     }
     n = chord_tones(t, mode, &r, iv);
-    for (i = 0; i < n; i++)
-        mask |= (uint16_t)(1u << (iv[i] % 12));
+    for (i = 0; i < n; i++) {
+        uint32_t s = (uint32_t)iv[i];
+        while (s >= 12u)
+            s -= 12u;
+        mask |= (uint16_t)(1u << s);
+    }
     *rp = r;
     *maskp = mask;
     if (trk_vmode(t) != V_POLY) {                       /* one voice: the root */
@@ -93,7 +102,7 @@ static uint32_t chord_make(const track_t *t, uint32_t root, uint8_t *out, int32_
     switch (t->p[P_VOIC]) {
     case VC_OPEN:                                       /* 1-5-3(-7): the second tone an octave up */
         if (n >= 3u)
-            iv[1] += 12;
+            iv[1] = (int8_t)(iv[1] + 12);
         break;
     case VC_INV2:
     case VC_INV1:
@@ -101,7 +110,7 @@ static uint32_t chord_make(const track_t *t, uint32_t root, uint8_t *out, int32_
             x = iv[0] + 12;
             for (i = 1; i < n; i++)
                 iv[i - 1u] = iv[i];
-            iv[n - 1u] = x;
+            iv[n - 1u] = (int8_t)x;
         }
         break;
     case VC_BASS:                                       /* the root an octave down; a seventh drops its fifth */
@@ -121,7 +130,7 @@ static uint32_t chord_make(const track_t *t, uint32_t root, uint8_t *out, int32_
         for (j = i; j > 0 && iv[j - 1u] > iv[j]; j--) {
             x = iv[j];
             iv[j] = iv[j - 1u];
-            iv[j - 1u] = x;
+            iv[j - 1u] = (int8_t)x;
         }
     for (i = 0; i < n && m < CHORD_MAX; i++) {          /* inside 0..127, each note once */
         x = r + iv[i];
@@ -141,7 +150,13 @@ static uint32_t chord_build(track_t *t, uint32_t root, uint8_t *out)
 {
     int32_t r;
     uint16_t mask;
-    uint32_t m = chord_make(t, root, out, &r, &mask), i, k = trk_index(t);
+    uint32_t m, i, k;
+    if (!t->p[P_CHRD]) {
+        out[0] = (uint8_t)root;
+        return 1;
+    }
+    m = chord_make(t, root, out, &r, &mask);
+    k = trk_index(t);
     if (m > 1u) {
         chord_last[k].root = (uint8_t)clamp(r, 0, 127);
         chord_last[k].mask = mask;

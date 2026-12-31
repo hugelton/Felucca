@@ -76,7 +76,7 @@ static __attribute__((noinline)) uint32_t shed_check(uint32_t all)
     return (all - t5_nested_ticks) / FM1_TICKS_PER_US;
 }
 
-static void shed_voice(void)
+static __attribute__((noinline)) void shed_voice(void)
 {
     uint32_t p, i;
     voice_t *best = 0;
@@ -156,10 +156,7 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (bsp/chip/fm1_is
 }
 extern void isr_alnk0(void);
 
-static void audio_init(void)                   /* codec and ALNK0 bring-up (fm1_audio.h) */
+static void audio_init(void)                   /* codec and ALNK0 bring-up (fm1_audio.h; abuf is zeroed in .bss) */
 {
-    uint32_t i;
-    for (i = 0; i < 2u * HALF_WORDS; i++)
-        abuf[i] = 0;
     fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
 }

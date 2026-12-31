@@ -25,9 +25,8 @@
                                   * some parts; 0 = none of it */
 #endif
 #define C1_NP (FELUCCA_CPU2 ? NPART : 1)   /* the copies of the state a part's render writes that parts shared before the
-                                            * second core (mod.c, voice.c SPREAD, eng_formant.c): one each with two cores,
+                                            * second core (mod.c, eng_formant.c): one each with two cores,
                                             * one for all with one, as up to 1.6 */
-#define C1_PI(t) ((uint32_t)((t) - trk) % C1_NP)   /* a part's copy */
 #ifndef FELUCCA_ADPCM
 #define FELUCCA_ADPCM 0          /* the ADPCM engine (eng_adpcm.c), engine 14: not built by default (FELUCCA_ADPCM=1 builds
                                   * it): on the FM-1 it costs about three ANALOG voices a voice (eng_adpcm.c, the figures) */
@@ -262,80 +261,83 @@ typedef struct track {
     uint8_t eng_req;             /* engine the UI asked for (the ISR switches at a block start) */
     uint8_t user;                /* user preset slot + 1 the sound came from (UI), 0 = none */
     voice_t v[NVOICE];
-    /* LFO */
-    uint32_t lfo_ph;
+    /* 32-bit runtime state (grouped for zero alignment padding) */
+    uint32_t lfo_ph;             /* LFO */
     int32_t lfo_val;             /* Q15 */
     int32_t lfo_fade;            /* Q15 ramp after note-on */
     uint32_t lfo_rnd;
+    uint32_t arp_pos;            /* arp runtime: q8 samples into the current arp step */
+    uint32_t arp_idx;
+    uint32_t arp_off;            /* q8 sample time of its note-off */
+    uint32_t seq_pos;            /* sequencer: q8 samples into the current step */
+    uint32_t seq_off;
+    /* NUDGE (QUANTIZE OFF, seq.c seq_tick): a step plays at its start + its nudge. Latched as a step starts: */
+    uint32_t nd_late;            /* the step playing now plays at this seq_pos + 1 (0: it played) */
+    uint32_t nd_early;           /* the next step plays early, at this seq_pos + 1 of this one (0: on its start) */
+    /* mix & mod runtime */
+    int32_t peak;
+    int32_t dist_hp, dist_lp1, dist_lp2;   /* DIST insert state (fx.c) */
+    int32_t m_env;               /* the amp envelope of voice m_vi, last block (Q15) */
+#if FELUCCA_CPU2
+    uint32_t esync_k[3];         /* ATK's step, DEC's and REL's coefficient (Q16) this block (voice.c esync_coef) */
+#endif
+    /* 16-bit runtime state */
     int16_t lfo_prev;            /* the S&H value of the cycle before (mod.c SLEW glides from it to lfo_rnd's) */
+    uint16_t seq_idx;
+    int16_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
+    int16_t pe_old[8];           /* P_E0..P_E7 of the sounding engine: the fade renders with these */
+    int16_t m_rnd;               /* latest note-on RAND */
+    /* 8-bit / step_t state */
+    step_t step[NSTEP];
+    step_t rh_bak;               /* live rec: what rh_last held (an early release puts it back) */
     /* keyboard / arp input: held notes in press order */
     uint8_t held[16];
     uint8_t nheld;
     uint8_t arp_phys;            /* keys physically held for the arp */
     uint8_t latched;             /* HOLD: keep notes after release */
-    /* arp runtime */
-    uint32_t arp_pos;            /* q8 samples into the current arp step */
-    uint32_t arp_idx;
     uint8_t arp_note;            /* sounding arp note, 0 = none */
     uint8_t arp_walk;            /* WALK: the place in the note list it stands on */
     uint8_t arp_ch[3];           /* CHORD: the other notes sounding with arp_note, 0 = none */
-    uint32_t arp_off;            /* q8 sample time of its note-off */
     /* sequencer */
-    step_t step[NSTEP];
-    uint32_t seq_pos;            /* q8 samples into the current step */
-    uint16_t seq_idx;
     uint8_t seq_notes[4 + NLANE];   /* sounding seq notes (the step's notes, then its hits) */
     uint8_t seq_n;
     uint8_t seq_hold;            /* last step slides: keep the notes until the next step */
     uint8_t slide_glide;         /* next legato note glides (slide) */
     uint8_t rat_left;            /* RATCH: repeats of the playing step still to come (seq.c seq_ratchet) */
-    uint32_t seq_off;
     uint8_t seq_active;          /* any step programmed */
     uint8_t rskip_idx;           /* live recording put notes into the step about to play: */
     uint8_t rskip_n, rskip[NLANE];   /* do not trigger them again there (they sound already) */
-    /* NUDGE (QUANTIZE OFF, seq.c seq_tick): a step plays at its start + its nudge. Latched as a step starts: */
-    uint32_t nd_late;            /* the step playing now plays at this seq_pos + 1 (0: it played) */
-    uint32_t nd_early;           /* the next step plays early, at this seq_pos + 1 of this one (0: on its start) */
     uint8_t nd_fired;            /* that step + 1 once it played early (its start then plays nothing), 0 = none */
     /* live recording of held notes (seq.c rec_hold): the steps they are held into become TIEs */
     uint8_t rh_n, rh_note[4];    /* recorded notes still held, 0 = none */
     uint8_t rh_start;            /* the step they were recorded into */
     uint8_t rh_ties;             /* TIE steps written after it */
-    uint8_t rh_last;             /* the last of them; rh_bak: what it held (an early release puts it back) */
-    step_t rh_bak;
+    uint8_t rh_last;             /* the last of them */
     /* mono */
     uint8_t mono_stack[8];
     uint8_t nmono;
     uint8_t mono_note;           /* note the MONO / LEGATO / UNISON voice(s) play, 0 = none */
     uint8_t rr;                  /* POLY ROTATE: next voice to try */
     /* mix runtime */
-    int32_t peak;
-    int32_t dist_hp, dist_lp1, dist_lp2;   /* DIST insert state (fx.c) */
     uint8_t tail;                /* blocks to mix after the last voice (the DIST / INSERT tail) */
     uint8_t ins_run;             /* the INSERT still sounds (fx.c track_insert: its wet share above 0) */
     uint8_t cond_loop;           /* 1.5.5 (#209): the loop of its LEN playing (0..COND_LOOPS - 1, seq.c seq_tick) */
-#if FELUCCA_CPU2
-    /* the second core: a part's render state, its own, so the two cores' parts share nothing (fx.c mix_block); in
-     * the pad that keeps sizeof(track_t) a multiple of 16 (14 bytes before) */
-    uint8_t lfo_wrap;            /* the LFO's phase wrapped this block: its S&H is drawn after the parts (voice.c) */
-    uint32_t esync_k[3];         /* ATK's step, DEC's and REL's coefficient (Q16) this block (voice.c esync_coef) */
-    uint8_t spread_on;           /* SPREAD this block (fx.c mix_part, voice.c track_render) */
-    uint8_t rsv_sz[15];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH grew it by 14) */
-#else
-    uint8_t rsv_sz[12];          /* (sizeof(track_t) a multiple of 16: below; 1.8's AFTERTOUCH took 2 of it) */
-#endif
-    int16_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
     /* engine switch (voice.c engine_block): the old engine's voices fade out, then it switches */
     uint8_t xf_on, xf;           /* fading; blocks of the fade still to render */
-    int16_t pe_old[8];           /* P_E0..P_E7 of the sounding engine: the fade renders with these */
     uint8_t xp_n, xp_note[4], xp_vel[4];   /* note-ons during the fade, played on the new engine */
     /* modulation matrix (mod.c): MIDI performance controllers of the track's channel, 0..127 */
     uint8_t mw, at;              /* CC1 mod wheel, channel aftertouch */
     uint8_t ex_off;              /* 127 - CC11 expression (0: full, the MIDI default) */
     uint8_t m_vel, m_key, m_vi;  /* the latest note-on: velocity, note, voice index (per-block destinations) */
     uint8_t sp_alt;              /* SPREAD: the side the next voice starts on (alternating, voice.c voice_start) */
-    int16_t m_rnd;               /* .. its RAND */
-    int32_t m_env;               /* the amp envelope of voice m_vi, last block (Q15) */
+#if FELUCCA_CPU2
+    /* the second core: a part's render state, its own, so the two cores' parts share nothing (fx.c mix_block) */
+    uint8_t lfo_wrap;            /* the LFO's phase wrapped this block: its S&H is drawn after the parts (voice.c) */
+    uint8_t spread_on;           /* SPREAD this block (fx.c mix_part, voice.c track_render) */
+    uint8_t rsv_sz[9];           /* keeps sizeof(track_t) == 1824 (a multiple of 16) */
+#else
+    uint8_t rsv_sz[7];           /* keeps sizeof(track_t) == 1808 (a multiple of 16) */
+#endif
 } track_t;
 /* the audio ISR indexes trk[] with a multiply by a small immediate and a shift while the size is a multiple of 16; 1.5's
  * new track parameters (the INSERT, the filter TYPE, ENV SYNC) and state would make it no multiple (the constant
@@ -367,6 +369,32 @@ typedef struct {
 #define MCH_N 18u                    /* channels 1..16, OMNI, OFF */
 
 static track_t trk[NTRK];        /* the instrument: four parts */
+/* Flat addresses on host and target. Subtract unsigned addresses so a detached test
+ * track or voice can be rejected without comparing unrelated C pointers. */
+static inline int trk_contains(const track_t *t)
+{
+    return (uintptr_t)t - (uintptr_t)trk < sizeof trk;
+}
+static inline int voice_contains(const track_t *t, const voice_t *v, uint32_t count)
+{
+    return (uintptr_t)v - (uintptr_t)t - __builtin_offsetof(track_t, v) < count * sizeof *v;
+}
+static inline uint32_t trk_idx(const track_t *t)
+{
+    enum { S = (uint32_t)sizeof(track_t), L = S & (0u - S), ODD = S / L };
+    _Static_assert(NTRK == 4u, "trk_idx: NTRK == 4");
+    /* For a track in trk[], the remaining odd factor is its own inverse modulo four. */
+    return ((((uint32_t)((uintptr_t)t - (uintptr_t)trk) / L) * (ODD & 3u)) & 3u);
+}
+static inline uint32_t voice_idx(const track_t *t, const voice_t *v)
+{
+    enum { S = (uint32_t)sizeof(voice_t) / 4u, M = (65536u + S - 1u) / S };
+    /* Even the last word in a slot rounds down to its own index. */
+    _Static_assert(sizeof(voice_t) % 4u == 0u && NVOICE * (M * S - 65536u) < M, "voice_idx exact");
+    uintptr_t offset = (uintptr_t)v - (uintptr_t)t - __builtin_offsetof(track_t, v);
+    return offset < sizeof t->v ? (((uint32_t)offset >> 2) * M) >> 16 : 0u;
+}
+#define C1_PI(t) (FELUCCA_CPU2 ? trk_idx(t) : 0u)   /* a part's copy */
 static song_t song;
 #define TSEL (&trk[song.sel])    /* the selected track */
 /* MIDI IN TRACK: track i's channel 0..15, MCH_OMNI or MCH_OFF (song.mch), and set */
@@ -386,10 +414,21 @@ static inline int32_t track_swing(const track_t *t)
     int32_t sw = t->p[P_SSWING] + song.g[G_SWING];
     return sw < 0 ? 0 : sw > SWING_MAX ? SWING_MAX : sw;
 }
+/* exact unsigned x / 250 in pure 32-bit ops (bit-exact for all 0 <= x <= 1.4e9, zero divides) */
+static inline uint32_t div250_u32(uint32_t x)
+{
+    uint32_t q1 = x >> 15, r1 = (x & 0x7FFFu) + q1 * 18u;
+    uint32_t q2 = r1 >> 11, r2 = (r1 & 0x7FFu) + q2 * 48u;
+    return q1 * 131u + q2 * 8u + ((r2 * 16778u) >> 22);
+}
 /* the length of step idx of a straight length `base`, swung: even steps longer, odd ones shorter */
 static inline uint32_t swing_step_len(const track_t *t, uint32_t base, uint32_t idx)
 {
-    int32_t sw = track_swing(t) * (int32_t)base / 250;
+    int32_t amt = track_swing(t);
+    int32_t sw;
+    if (!amt)
+        return base;
+    sw = (int32_t)div250_u32((uint32_t)amt * base);
     return base + (uint32_t)((idx & 1u) ? -sw : sw);
 }
 

@@ -35,7 +35,7 @@ static int32_t lfo_wave(track_t *t, uint32_t ph)
 static uint32_t lfo_rand(track_t *t)
 {
     uint32_t s = t->lfo_rnd ? t->lfo_rnd : 0x9E3779B9u;
-    if ((uint32_t)(t - trk) < LFO_SHARED_RNG)
+    if (trk_idx(t) < LFO_SHARED_RNG)
         return rng();
     s ^= s << 13;
     s ^= s >> 17;
@@ -51,8 +51,8 @@ static uint32_t div_samples(uint32_t div);         /* (fx.c) */
 static __attribute__((noinline)) uint32_t lfo_sync_inc(const track_t *t)   /* (not inlined: its divides stay out of
                                                                            * the audio ISR's loop over the tracks) */
 {
-    uint32_t cyc, q, r;
-    cyc = div_samples(LSYNC_DIV[(uint32_t)t->p[P_LSYNC] % NELEM(LSYNC_DIV)]);
+    uint32_t idx = (uint32_t)t->p[P_LSYNC], cyc, q, r;
+    cyc = div_samples(LSYNC_DIV[idx < NELEM(LSYNC_DIV) ? idx : idx % NELEM(LSYNC_DIV)]);
     cyc = cyc ? cyc : 1u;
     q = 0xFFFFFFFFu / cyc;
     r = 0xFFFFFFFFu % cyc;
@@ -213,7 +213,7 @@ static voice_t *voice_reuse(track_t *t, voice_t *v)
  * held one, never the lowest held note (the bass). A free voice needs room in the
  * shared budget: when the voice to give up is one of this part's, it is restarted
  * in place instead. */
-static voice_t *voice_alloc(track_t *t, uint32_t note)
+static __attribute__((noinline)) voice_t *voice_alloc(track_t *t, uint32_t note)
 {
     uint32_t i, np = trk_nvoice(t), best = np, low = np, nfree = 0;
     int32_t bd = 0x7FFFFFFF;
@@ -249,12 +249,18 @@ static voice_t *voice_alloc(track_t *t, uint32_t note)
             }
         }
     } else {
+        uint32_t rr = t->rr, nxt;
+        while (rr >= np)
+            rr -= np;
         for (i = 0; i < np && best == np; i++) {
-            uint32_t k = (t->rr + i) % np;
+            uint32_t k = rr + i;
+            if (k >= np)
+                k -= np;
             if (!t->v[k].active)
                 best = k;
         }
-        t->rr = (uint8_t)((best == np ? t->rr : best) + 1u) % np;
+        nxt = (best == np ? rr : best) + 1u;
+        t->rr = (uint8_t)(nxt >= np ? 0u : nxt);
     }
     if (best < np)
         return &t->v[best];
@@ -288,7 +294,7 @@ static void glide_set(track_t *t, voice_t *v, int glide)
     }
 }
 
-static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int glide)
+static __attribute__((noinline)) void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int glide)
 {
     const engine_t *e = ENGINES[t->engine];
     int sounding = v->active && v->stage != 0;
@@ -304,7 +310,7 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
     v->pitch16 = (int32_t)note * 16;
     v->mvel = t->m_vel;                                 /* mod.c: the note's VEL and RAND */
     v->mrnd = t->m_rnd;
-    t->m_vi = (uint8_t)(v - t->v);
+    t->m_vi = (uint8_t)voice_idx(t, v);
     glide_set(t, v, glide);
     if (!sounding) {
         v->env = 0;
@@ -334,7 +340,7 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
 
 /* MONO / LEGATO / UNISON: one note on one voice (eight for UNISON, or the
  * engine's voice cap, spread by DETUNE over the same width) */
-static void mono_play(track_t *t, uint32_t note, uint32_t vel, int retrig, int glide)
+static __attribute__((noinline)) void mono_play(track_t *t, uint32_t note, uint32_t vel, int retrig, int glide)
 {
     uint32_t mode = (uint32_t)t->p[P_VOICE], nv = mode == V_UNISON ? trk_nvoice(t) : 1u, i;
     for (i = 0; i < nv; i++) {
@@ -491,39 +497,45 @@ static void trk_all_off(track_t *t)
  * then the engine switches and the notes that came during the fade start on it. A part with nothing
  * sounding switches at once. */
 #define XF_BLOCKS 4u                                    /* 4 x 32 samples: 2.9 ms */
-static void engine_block(track_t *t)
+_Static_assert(XF_BLOCKS == 4u, "XF_BLOCKS == 4");
+static __attribute__((noinline)) int engine_block_slow(track_t *t)
 {
     uint32_t i, any = 0;
-    if (t->xf_on || t->eng_req != t->engine) {
-        if (!t->xf_on) {
-            for (i = 0; i < NVOICE; i++)
-                any |= t->v[i].active;
-            if (any) {
-                t->xf_on = 1;
-                t->xf = XF_BLOCKS;
-                return;
-            }
-        } else if (t->xf) {
-            return;                                     /* still fading (track_render counts down) */
+    if (!t->xf_on) {
+        for (i = 0; i < NVOICE; i++)
+            any |= t->v[i].active;
+        if (any) {
+            t->xf_on = 1;
+            t->xf = XF_BLOCKS;
+            return 1;
         }
-        for (i = 0; i < NVOICE; i++) {                  /* faded to 0: gone */
-            voice_t *v = &t->v[i];
-            v->active = v->gate = 0;
-            v->stage = 0;
-            v->env = v->env_out = 0;
-        }
-        t->engine = eng_idx(t->eng_req);
-        eng_mem_claim(t);                               /* its state region, before the waiting notes */
-        t->xf_on = 0;
-        t->nmono = 0;
-        t->mono_note = 0;
-        {
-            uint32_t n = t->xp_n;
-            t->xp_n = 0;
-            for (i = 0; i < n; i++)
-                trk_note_on(t, t->xp_note[i], t->xp_vel[i]);
-        }
+    } else if (t->xf) {
+        return 1;                                       /* still fading (track_render counts down) */
     }
+    for (i = 0; i < NVOICE; i++) {                      /* faded to 0: gone */
+        voice_t *v = &t->v[i];
+        v->active = v->gate = 0;
+        v->stage = 0;
+        v->env = v->env_out = 0;
+    }
+    t->engine = eng_idx(t->eng_req);
+    eng_mem_claim(t);                                   /* its state region, before the waiting notes */
+    t->xf_on = 0;
+    t->nmono = 0;
+    t->mono_note = 0;
+    {
+        uint32_t n = t->xp_n;
+        t->xp_n = 0;
+        for (i = 0; i < n; i++)
+            trk_note_on(t, t->xp_note[i], t->xp_vel[i]);
+    }
+    return 0;
+}
+static void engine_block(track_t *t)
+{
+    uint32_t i;
+    if ((t->xf_on || t->eng_req != t->engine) && engine_block_slow(t))
+        return;
     eng_mem_claim(t);                                   /* (an engine set directly: power-on, a test) */
     if (t->engine != ENGI_FM6)                          /* the audio-owned effective patch expires outside FM6 */
         fm6_eff_drop(t);
@@ -549,18 +561,18 @@ static uint32_t esync_k[3];      /* ATK's step, DEC's and REL's coefficient (Q16
 #endif
 static uint32_t esync_one(uint32_t quarter, int32_t v, uint32_t i)
 {
-    uint32_t u = ESYNC_UNITS[esync_idx(v)], T = quarter * u / 96u, x, x2, x3, x4;   /* T: samples */
+    uint32_t u = ESYNC_UNITS[esync_idx(v)], T = quarter * u / 96u, half = T >> 1, x, x2, x3, x4;   /* T: samples */
     if (T < CTL)
         return i ? ENV_EXP[0] : ENV_LIN[0];
     if (!i)
-        return ((1u << 24) * CTL + T / 2u) / T;
-    x = (9646899u + T / 2u) / T;                        /* 4.6 CTL (CTL 32), Q16, rounded */
+        return ((1u << 24) * CTL + half) / T;
+    x = (9646899u + half) / T;                          /* 4.6 CTL (CTL 32), Q16, rounded */
     if (x > 49152u)                                     /* (below ~200 samples: 0.75, the series 0.3 % low) */
         x = 49152u;
-    x2 = x * x >> 16;
-    x3 = x2 * x >> 16;
-    x4 = x3 * x >> 16;
-    x = x - x2 / 2u + x3 / 6u - x4 / 24u;
+    x2 = (x * x) >> 16;
+    x3 = (x2 * x) >> 16;
+    x4 = (x3 * x) >> 16;
+    x = x - (x2 >> 1) + (((x3 >> 1) * 21846u) >> 16) - (((x4 >> 3) * 21846u) >> 16);
     return x < 1u ? 1u : x > 65535u ? 65535u : x;
 }
 static __attribute__((noinline)) void esync_coef(track_t *t)   /* (not inlined: its divides stay out of the
@@ -616,15 +628,12 @@ static int32_t env_tick(track_t *t, voice_t *v)
 }
 
 /* SPREAD (#148, fx.c mix_spread): while T_SPREAD(t) (mix_part sets it for the part it renders), track_render renders
- * the voices of side 0 into the part's spread_buf and the others into out, then adds spread_buf to out: out is every
+ * the voices of side 0 into the core's spread_buf and the others into out, then adds spread_buf to out: out is every
  * voice, as always (the engines add into either the same way), spread_buf the left ones. A cost per block, none per
- * voice. A buffer per part (the two cores render parts at once, fx.c mix_block) */
+ * voice. One buffer per core (two cores render one part each at a time, fx.c mix_block) */
 #if FELUCCA_CPU2
 #define T_SPREAD(t) ((t)->spread_on)
-static int32_t spread_buf[NTRK][CTL];
-#define SPREAD_BUF(t) spread_buf[C1_PI(t)]
-#define SPREAD_CLEAR(t) spread_clear(SPREAD_BUF(t))
-#define SPREAD_SUM(out, t) spread_sum(out, SPREAD_BUF(t))
+static int32_t spread_buf[2][CTL];
 static __attribute__((noinline)) void spread_clear(int32_t *sb)
 {
     uint32_t i;
@@ -641,9 +650,6 @@ static __attribute__((noinline)) void spread_sum(int32_t *out, const int32_t *sb
 static uint8_t spread_on;
 #define T_SPREAD(t) spread_on
 static int32_t spread_buf[CTL];
-#define SPREAD_BUF(t) spread_buf
-#define SPREAD_CLEAR(t) spread_clear()
-#define SPREAD_SUM(out, t) spread_sum(out)
 static __attribute__((noinline)) void spread_clear(void)
 {
     uint32_t i;
@@ -661,27 +667,40 @@ static __attribute__((noinline)) void spread_sum(int32_t *out)
 /* render one block of a part into out (cleared here); returns the voices rendered */
 /* Channel bend is live performance state, outside projects/presets. Q8 semitones. */
 static int32_t midi_bend_q8[NTRK], midi_bend_target[NTRK];
+#if FELUCCA_CPU2
+static uint32_t track_render_sp(track_t *t, int32_t *out, uint32_t n, int32_t *sp)
+#else
 static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
+#endif
 {
     const engine_t *e = ENGINES[t->engine];
     const int16_t *p = t->p;
     uint32_t i;
     int32_t lfo = mulq15(t->lfo_val, t->lfo_fade);
     /* TUNE in cents: whole 1/16 semitones in the pitch, the rest as a fine factor (no dead zone) */
-    int32_t tune = song.g[G_TUNE] >= 0 ? song.g[G_TUNE] * 16 / 100 : -((-song.g[G_TUNE] * 16 + 99) / 100);
-    int32_t tune_fine = (song.g[G_TUNE] * 16 - tune * 100) * 2367 / 16000;   /* rest, in 1/4096 (1 ct = 2.367) */
+    int32_t gt = song.g[G_TUNE], tune = 0, tune_fine = 0;
     int32_t bend, bend16, bend_fine;
-    uint32_t ti = (uint32_t)(t - trk);
+    uint32_t ti = trk_idx(t);
+    if (gt) {
+        int32_t t16 = gt * 16;
+        uint32_t a = (uint32_t)(t16 >= 0 ? t16 : -t16 + 99);
+        uint32_t q = (a * 41944u) >> 22;
+        uint32_t m;
+        tune = t16 >= 0 ? (int32_t)q : -(int32_t)q;
+        m = ((uint32_t)(t16 - tune * 100) * 2367u) >> 7;
+        tune_fine = (int32_t)((m * 2098u) >> 18);       /* rest, in 1/4096 (1 ct = 2.367) */
+    }
     if (ENGINES[eng_idx(t->eng_req)] == &ENG_DRUM) {
         midi_bend_q8[ti] = midi_bend_target[ti] = 0;
     } else {
         int32_t d = midi_bend_target[ti] - midi_bend_q8[ti];
         /* ~6 ms smoothing, with an exact landing (no permanent small offset). */
-        midi_bend_q8[ti] += d > 0 ? (d < 4 ? d : (d + 3) / 4) : (d > -4 ? d : (d - 3) / 4);
+        if (d)
+            midi_bend_q8[ti] += d > 0 ? (d < 4 ? d : (d + 3) >> 2) : (d > -4 ? d : d >> 2);
     }
     bend = midi_bend_q8[ti];
-    bend16 = bend >= 0 ? bend / 16 : -((-bend + 15) / 16);
-    bend_fine = (bend - bend16 * 16) * 2367 / 2560;
+    bend16 = bend >> 4;
+    bend_fine = (int32_t)(((uint32_t)(bend & 15) * 60596u) >> 16);
     uint32_t nr = 0, fade = t->xf_on && t->xf;
     int16_t pe_new[8];
     for (i = 0; i < n; i++)
@@ -689,7 +708,11 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
     if (MOD(t).on && MOD(t).ldep < 32767)                     /* the matrix's DEPTH (mod.c) */
         lfo = mulq15(lfo, MOD(t).ldep);
     if (T_SPREAD(t))
-        SPREAD_CLEAR(t);
+#if FELUCCA_CPU2
+        spread_clear(sp);
+#else
+        spread_clear();
+#endif
     if (fade)                                           /* engine switch: the old engine, its own values */
         for (i = 0; i < 8u; i++) {
             pe_new[i] = t->p[P_E0 + i];
@@ -727,8 +750,10 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
             m.amp1 = e->ownenv ? env : mulq15(env, v->vel * 258);
             if (p[P_LD_AMP])
                 m.amp1 = mulq15(m.amp1, 32767 - mulq15(p[P_LPOL] ? lfo : (lfo + 32768) >> 1, p[P_LD_AMP] * 258));
-            if (fade)                                   /* linear to 0 over the fade */
-                m.amp1 = m.amp1 * (int32_t)(t->xf - 1u) / (int32_t)XF_BLOCKS;
+            if (fade) {                                 /* linear to 0 over the fade */
+                int32_t fa = m.amp1 * (int32_t)(t->xf - 1u);
+                m.amp1 = (fa + ((fa >> 31) & 3)) >> 2;
+            }
             m.amp0 = v->env_out;
             v->env_out = m.amp1;
         }
@@ -753,11 +778,19 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
         m.shape = (64 << 8) + ((lfo * p[P_LD_SHP]) >> 7) + ((m.envq15 * p[P_ED_SHP]) >> 7);
         if (MOD(t).on)                                  /* the modulation matrix (mod.c) */
             mod_voice(t, v, &m, v->fine + tune_fine + bend_fine);
-        e->render(t, v, T_SPREAD(t) > v->side ? SPREAD_BUF(t) : out, n, &m);   /* (SPREAD: the left ones) */
+#if FELUCCA_CPU2
+        e->render(t, v, T_SPREAD(t) > v->side ? sp : out, n, &m);   /* (SPREAD: the left ones) */
+#else
+        e->render(t, v, T_SPREAD(t) > v->side ? spread_buf : out, n, &m);   /* (SPREAD: the left ones) */
+#endif
         nr++;
     }
     if (T_SPREAD(t))
-        SPREAD_SUM(out, t);                /* out: every voice; spread_buf: the left ones */
+#if FELUCCA_CPU2
+        spread_sum(out, sp);               /* out: every voice; spread_buf: the left ones */
+#else
+        spread_sum(out);                   /* out: every voice; spread_buf: the left ones */
+#endif
     if (e->post)                                        /* the engine's own effect over the part (ADPCM: its echo) */
         nr += e->post(t, out, n);
     if (fade) {
@@ -767,3 +800,9 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
     }
     return nr;
 }
+#if FELUCCA_CPU2
+static inline uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
+{
+    return track_render_sp(t, out, n, spread_buf[0]);
+}
+#endif

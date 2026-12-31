@@ -39,9 +39,8 @@ LOCAL_INTER = os.path.expanduser("~/Library/Fonts/Inter.ttc")   # 4.001: 0 Regul
 EXTRAS = [0xA9, 0xB0, 0xB7, 0xC4, 0xD6, 0xDC, 0xE4, 0xF6, 0xFC, 0x2026]  # (c) deg . A: O: U: a: o: u: (Latin-1), ...
 CODE = {0x2026: 0x85}                  # characters outside Latin-1 -> their one-byte code in the firmware
 PHASES, PHASES_L = 4, 2                # horizontal phases per glyph (aa_raster.raster_font): S M, L
-# faces stored Huffman-coded (--huff): M and L. S, the most drawn and the least compressible (-15 %), stays
-# 2 px per byte, so the labels draw at full speed
-HUFF = [("M", "L")]
+# faces stored Huffman-coded (--huff): S, M and L
+HUFF = [("S", "M", "L")]
 # L draws only "FELUCCA", the UPDATE MODE countdown digit, the calibration's control names (panel.c
 # B_NAME / E_NAME) and MENU > LARGE's card values and page titles (ui_draw.c draw_column_tall, ui_graph.c
 # graph_title: # . / J W too; a value with another character is set in M): a sparse face of those glyphs, the
@@ -165,32 +164,60 @@ def emit(face, tracking, gamma, kern_min):
     name, font, px, (first, last), extras, ftrack, phases = face
     chars = [chr(c) for c in range(first, last + 1)] + [chr(c) for c in extras]
     r = ar.raster_font(font, px, chars, tracking if ftrack is None else ftrack, gamma, True, kern_min, phases)
-    data, table, lines = bytearray(), [], []
+    glyphs, raw_bytes = [], 0
     for ch in chars:
         adv16, ph = r["glyphs"][ch]
-        off = len(data)
-        for bx, by, bw, bh, b in ph:
-            table.append((len(data), adv16, bx, by, bw, bh))
-            data += b
-        table += [(off,) + table[-1][1:]] * (phases - len(ph))   # one phase (aa_raster.FIXED): the same bitmap
-    raw, hc = bytes(data), []
+        glyphs.append((adv16, ph))
+        raw_bytes += sum(len(b) for _, _, _, _, b in ph)
+    hc, packed_map = [], {}
     if name in HUFF[0]:
-        # Huffman-code every distinct bitmap (phases may share one), byte-aligned per glyph
-        offs = sorted({e[0] for e in table if e[4]})
-        vals = []
-        for off in offs:
-            e = next(t for t in table if t[0] == off and t[4])
-            v = []
-            for byte in raw[off:off + (e[4] * e[5] + 1) // 2]:
-                v += [byte >> 4, byte & 15]
-            vals.append(v[:e[4] * e[5]])
-        hc, packed = huff_pack(vals)
-        data, newoff = bytearray(), {}
-        for off, v, b in zip(offs, vals, packed):
-            assert huff_unpack(hc, b, len(v)) == v
-            newoff[off] = len(data)
-            data += b
-        table = [(newoff.get(off, 0),) + t[1:] for t in table for off in (t[0],)]
+        # Huffman-code every distinct non-empty bitmap once, byte-aligned per glyph
+        uniq_vals = {}
+        for _, ph in glyphs:
+            for _, _, bw, bh, b in ph:
+                if bw:
+                    v = tuple([x for byte in b for x in (byte >> 4, byte & 15)][:bw * bh])
+                    if v not in uniq_vals:
+                        uniq_vals[v] = list(v)
+        hc, packed = huff_pack(list(uniq_vals.values()))
+        for v, p in zip(uniq_vals, packed):
+            assert huff_unpack(hc, p, len(v)) == list(v)
+            packed_map[v] = p
+    data, table, seen, lines = bytearray(), [], {}, []
+    for adv16, ph in glyphs:
+        is_multi = len(ph) > 1
+        off0, base = 0, len(table)
+        for k, (bx, by, bw, bh, b) in enumerate(ph):
+            if not bw:
+                off = 0
+            else:
+                if hc:
+                    v = tuple([x for byte in b for x in (byte >> 4, byte & 15)][:bw * bh])
+                    blob = packed_map[v]
+                else:
+                    blob = bytes(b)
+                # preserve multi-phase detection invariant: g[1].off != g[0].off (gfx.c, text_ref_test.c, text_spacing_test.py)
+                if is_multi and k == 1 and (seen.get(blob) == off0 or (blob not in seen and len(data) == off0)):
+                    off = len(data)
+                    data += blob
+                    if blob not in seen:
+                        seen[blob] = off
+                elif blob in seen:
+                    off = seen[blob]
+                else:
+                    off = len(data)
+                    data += blob
+                    seen[blob] = off
+            if k == 0:
+                off0 = off
+            table.append((off, adv16, bx, by, bw, bh))
+        table += [(off0,) + table[-1][1:]] * (phases - len(ph))   # one phase (aa_raster.FIXED): the same bitmap
+        if phases > 1:
+            if is_multi and any(e[4] for e in table[base:base + phases]):
+                assert table[base + 1][0] != table[base][0], f"multi-phase invariant broken in {name}"
+            elif not is_multi:
+                assert table[base + 1][0] == table[base][0], f"single-phase invariant broken in {name}"
+    if hc:
         data += bytes(2)                               # gfx.c cv_alpha_hc reads up to 2 bytes ahead
     assert len(data) < 65536, "glyph data over 64 KiB: split the face"
     kern = sorted(r["kern"].items())
@@ -201,12 +228,14 @@ def emit(face, tracking, gamma, kern_min):
     psh = phases.bit_length() - 1
     lines.append(f"/* {name}: {os.path.basename(font.split('#')[0])} {px}px, h {r['h']}, baseline {r['asc']}, "
                  f"{len(chars)} glyphs x {phases} phases, {len(data)} B data"
-                 + (f" (Huffman; {len(raw)} B as nibbles) */" if hc else " */"))
+                 + (f" (Huffman; {raw_bytes} B as nibbles) */" if hc else " */"))
     lines.append(ar.c_array(f"AF_{name}_DATA", "uint8_t", list(data), 24, "0x{:02x}"))
     if hc:
         lines.append(ar.c_array(f"AF_{name}_HC", "uint8_t", hc, 24))
     lines.append(f"static const aag_t AF_{name}_G[{len(table)}] = {{")
     for off, adv, bx, by, bw, bh in table:
+        if not (0 <= adv < 1024 and -32 <= bx < 32 and 0 <= by < 32 and 0 <= bw < 32 and 0 <= bh < 64):
+            raise ValueError(f"{name}: glyph metrics exceed gfx.c aag_t: {adv, bx, by, bw, bh}")
         lines.append(f"    {{{off}, {adv}, {bx}, {by}, {bw}, {bh}}},")
     lines.append("};")
     if keys:
@@ -221,7 +250,7 @@ def emit(face, tracking, gamma, kern_min):
         cap = table[chars.index("H") * phases]
         lines.append(f"#define AF_{name}_CAP_Y {cap[3]}   /* the ink of H: rows {cap[3]} .. {cap[3] + cap[5] - 1} of the line */")
         lines.append(f"#define AF_{name}_CAP_H {cap[5]}")
-    cost = {"data": len(data) + len(hc), "glyph_table": 8 * len(table), "kern": 3 * len(keys), "extras": len(extras),
+    cost = {"data": len(data) + len(hc), "glyph_table": 6 * len(table), "kern": 3 * len(keys), "extras": len(extras),
             "glyphs": len(chars), "phases": phases, "pairs": len(keys), "h": r["h"], "asc": r["asc"], "px": px,
             "font": os.path.basename(font.split("#")[0]), "adv_digit": r["glyphs"]["0"][0] / 16}
     cost["total"] = cost["data"] + cost["glyph_table"] + cost["kern"] + cost["extras"]

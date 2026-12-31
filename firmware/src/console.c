@@ -10,7 +10,12 @@ static struct {
     char line[CON_LINE];
     uint32_t len;
     uint8_t dtr_seen, stalled;   /* stalled: the host stopped reading, drop the rest of this reply */
-} con;
+} con __attribute__((section(".pool")));
+
+static void con_puts(const char *s) __attribute__((noinline));
+static void con_kv(const char *k, int32_t v) __attribute__((noinline));
+static void con_kx(const char *k, uint32_t v) __attribute__((noinline));
+static void cdc_task(void) __attribute__((noinline));
 
 static void con_putc(char c)
 {
@@ -106,10 +111,26 @@ static int con_word(const char **p, const char *w)       /* match a whole word *
     return 1;
 }
 
+static void con_hexdump(uint32_t base, uint32_t digits, const uint8_t *buf, uint32_t n) __attribute__((noinline));
+static void con_hexdump(uint32_t base, uint32_t digits, const uint8_t *buf, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        if (i % 16u == 0) {
+            con_hex(base + i, digits);
+            con_putc(':');
+        }
+        con_putc(' ');
+        con_hex(buf ? buf[i] : fm1_peek8(base + i), 2);
+        if (i % 16u == 15u || i + 1u == n)
+            con_puts("\r\n");
+    }
+}
+
 static void con_memr(const char *p)
 {
     int ok, ok2;
-    uint32_t a = con_num(&p, &ok), n = con_num(&p, &ok2), i;
+    uint32_t a = con_num(&p, &ok), n = con_num(&p, &ok2);
     if (!ok) {
         con_puts("usage: memr ADDR [LEN<=256]\r\n");
         return;
@@ -122,24 +143,15 @@ static void con_memr(const char *p)
         con_puts("only RAM 01C00000-01C80000 and XIP 02000000-02100000\r\n");
         return;
     }
-    for (i = 0; i < n; i++) {
-        if (i % 16u == 0) {
-            con_hex(a + i, 8);
-            con_putc(':');
-        }
-        con_putc(' ');
-        con_hex(fm1_peek8(a + i), 2);
-        if (i % 16u == 15u || i + 1u == n)
-            con_puts("\r\n");
-    }
+    con_hexdump(a, 8, 0, n);
 }
 
 #if FELUCCA_FLASH
 static void con_flr(const char *p)                  /* flash read over SPI (no XIP decryption) */
 {
-    static uint8_t b[256];
+    uint8_t b[256];
     int ok, ok2;
-    uint32_t a = con_num(&p, &ok), n = con_num(&p, &ok2), i;
+    uint32_t a = con_num(&p, &ok), n = con_num(&p, &ok2);
     if (!ok || a < 0x93000u || a >= 0x100000u) {
         con_puts("usage: flr OFFSET [LEN<=256]   (0x93000..0xFFFFF)\r\n");
         return;
@@ -154,16 +166,7 @@ static void con_flr(const char *p)                  /* flash read over SPI (no X
         con_puts("flash not available\r\n");
         return;
     }
-    for (i = 0; i < n; i++) {
-        if (i % 16u == 0) {
-            con_hex(a + i, 6);
-            con_putc(':');
-        }
-        con_putc(' ');
-        con_hex(b[i], 2);
-        if (i % 16u == 15u || i + 1u == n)
-            con_puts("\r\n");
-    }
+    con_hexdump(a, 6, b, n);
 }
 #endif
 
@@ -263,7 +266,7 @@ static void con_dbg(void)
  * bits of the 595 shift it spans), encoder transitions */
 static void con_inp(void)
 {
-    static uint32_t t_last;
+    static uint32_t t_last __attribute__((section(".pool")));
     uint32_t now = fm1_ticks(), win = now - t_last, i, k;
     uint32_t win_us = win / FM1_TICKS_PER_US;
     t_last = now;

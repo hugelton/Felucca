@@ -31,9 +31,7 @@ static void ed_ui_state(void)
 #endif
 #ifdef FELUCCA_FAVORITES
     ed_b(favorites.filter);
-    sig = 2166136261u;
-    for (uint32_t i = 0; i < sizeof favorites; i++)
-        sig = (sig ^ ((const uint8_t *)&favorites)[i]) * 16777619u;
+    sig = fnv(2166136261u, &favorites, sizeof favorites);
 #else
     ed_b(127);
 #endif
@@ -49,15 +47,7 @@ static uint32_t ed_ui_save(void)
     settings_save();
 #if FELUCCA_FLASH
     if (!flash_ok || persist_pending == 2u) return 3;
-    if (persist_pending == 1u) return 4;
-    if (palette_from_stored(persist_saved.palette) != settings.palette) return 3;
-#ifdef FELUCCA_MONITOR
-    if (persist_saved.monitor != settings.monitor) return 3;
-#endif
-#ifdef FELUCCA_FAVORITES
-    if (memcmp(&persist_saved.favorites, &favorites, sizeof favorites)) return 3;
-#endif
-    return 0;
+    return persist_pending == 1u ? 4u : 0u;
 #else
     return 3;
 #endif

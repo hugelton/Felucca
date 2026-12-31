@@ -60,7 +60,7 @@ typedef struct {
 
 static const slc_src_t SLC_BREAK = SLC_BREAK_INIT;
 static const slc_src_t SLC_PIANO = SLC_PIANO_INIT;
-static slc_src_t slc_usr[SMP_USER_SLOTS];
+static slc_src_t slc_usr[SMP_USER_SLOTS] __attribute__((section(".pool")));
 typedef int16_t slc_rbuf_t[NVOICE][SLC_RB];           /* reverse windows, one per part voice (the part's eng_mem) */
 ENG_MEM_FITS("SLICE", sizeof(slc_rbuf_t));
 /* append-only: stored sounds keep their SRC numbers (1.0.4 added PIANO) */
@@ -84,7 +84,7 @@ typedef struct {
     uint32_t end;                    /* where the last slice ends (0 = the material's end) */
     uint32_t pos[SLC_AUTO], st[SLC_AUTO];     /* slice starts and their decoder states (as ast) */
 } slc_man_t;
-static slc_man_t slc_man[SMP_USER_SLOTS][2];
+static slc_man_t slc_man[SMP_USER_SLOTS][2] __attribute__((section(".pool")));
 static volatile uint8_t slc_man_cur[SMP_USER_SLOTS];
 static void (*slc_man_load)(uint32_t k);        /* slice_store.c: a slot was read (smp_user_scan): its stored slices */
 static uint8_t slc_man_save;                     /* bit k: slot k's slices changed, to flash (slice_store.c) */
@@ -432,8 +432,9 @@ static int slc_man_restore(uint32_t k, uint32_t n, uint32_t end, const uint32_t 
 /* ---- voices */
 static int16_t *slc_rb(track_t *t, voice_t *v)
 {
-    uint32_t p = (uint32_t)(t - trk), i = (uint32_t)(v - t->v);
-    return p < NPART && i < NVOICE ? (*(slc_rbuf_t *)ENG_MEM(p))[i] : 0;
+    if (!trk_contains(t) || !voice_contains(t, v, NVOICE))
+        return 0;
+    return (*(slc_rbuf_t *)ENG_MEM(trk_idx(t)))[voice_idx(t, v)];
 }
 
 static void slice_note_on(track_t *t, voice_t *v)
@@ -474,7 +475,8 @@ static void slice_note_on(track_t *t, voice_t *v)
 
 /* the reverse window [ws, ws + n): decoded from the nearest checkpoint at or below ws (a grid point,
  * or a = the slice start with its state sa) */
-static void slc_fill(const slc_src_t *s, int16_t *rb, uint32_t ws, uint32_t n, uint32_t a, uint32_t sa)
+static __attribute__((noinline)) void slc_fill(const slc_src_t *s, int16_t *rb, uint32_t ws, uint32_t n, uint32_t a,
+                                               uint32_t sa)
 {
     slc_dec_t d;
     uint32_t k = (ws << SLC_GRID_LOG2) / s->len, i;
@@ -510,7 +512,7 @@ static inline int slc_fwd(const slc_src_t *s, voice_t *v, slc_dec_t *d, int loop
     *x = slc_dec_next(s, d);
     return 1;
 }
-static inline int slc_rev(const slc_src_t *s, voice_t *v, int16_t *rb, int loop, int32_t *x)
+static __attribute__((noinline)) int slc_rev(const slc_src_t *s, voice_t *v, int16_t *rb, int loop, int32_t *x)
 {
     uint32_t q = v->ph[0], ws = (uint32_t)v->s[0], a, b, st;
     if (q <= v->ph[2]) {
@@ -561,7 +563,7 @@ static void slice_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         smp_sine(out, n, m, p[P_E3] * 16, lp, &v->ph[0], &v->s[7]);
         return;
     }
-    if (!s) {                                           /* ended, or its slot was erased */
+    if (!s || !rb) {                                    /* ended, or its slot was erased */
         v->active = 0;
         return;
     }

@@ -43,12 +43,15 @@ static void confirm_open(uint32_t kind, uint32_t trk);
 #define EV_NUDGE 0xFCu                                  /* a NUDGE, */
 #define EV_CHANCE 0xFDu                                 /* a CHANCE, */
 #define EV_RATCH 0xFEu                                  /* a RATCH (0xFF: none) */
-enum { EVK_TOP, EVK_REC, EVK_CHANCE, EVK_RATCH, EVK_ADD, EVK_NUDGE, EVK_QNT, EVK_VEL };   /* (NUDGE, QUANTIZE: 1.2,
-                                                                                           * #162; VEL: 1.5, #173) */
+enum { EVK_TOP, EVK_QNT, EVK_REC, EVK_ADD, EVK_CHANCE, EVK_RATCH, EVK_NUDGE, EVK_VEL };
 #define EVC(k, a) ((uint16_t)((uint32_t)(k) << 8 | (a)))   /* a row: its kind, its record (EVK_REC) or its step */
 #define EV_ROWS (3u + MOTION_MAX + 4u * NSTEP)
 static int ev_sid(uint32_t id) { return id >= EV_VEL && id <= EV_RATCH; }   /* a step's own field */
-static int ev_skd(uint32_t k) { return k == EVK_CHANCE || k == EVK_RATCH || k == EVK_NUDGE || k == EVK_VEL; }
+static int ev_skd(uint32_t k) { return k >= EVK_CHANCE && k <= EVK_VEL; }
+
+static void ev_knob(uint32_t slot, int32_t s) __attribute__((noinline));
+static void ev_oct(void) __attribute__((noinline));
+static void ev_delete(void) __attribute__((noinline));
 
 /* id has a row's name on track t: motion records it, and the track's sound has it (DRUM's lane levels on a DRUM
  * track, the engine's own E1..E8 that it labels; not DIGITAL's operators, retired); CHANCE, RATCH, NUDGE, VEL always */
@@ -74,7 +77,7 @@ static void ev_name(const track_t *t, uint32_t id, char *b)
         return;
     }
     str_cpy(b, pre, 12);
-    str_cpy(b + str_len(b), id == P_LEVEL ? "LEVEL" : id == P_GLIDE ? "GLIDE" : track_desc(t, id)->label, 12 - str_len(b));
+    str_cat(b, id == P_LEVEL ? "LEVEL" : id == P_GLIDE ? "GLIDE" : track_desc(t, id)->label, 12);
 }
 
 /* a step's CHANCE (kind EVK_CHANCE), RATCH (EVK_RATCH), NUDGE (EVK_NUDGE) or VEL (EVK_VEL): its value, its default
@@ -183,34 +186,110 @@ static uint32_t ev_id_step(const track_t *t, uint32_t step, uint32_t id, int32_t
 }
 static uint32_t ev_len(const track_t *t) { return (uint32_t)clamp(t->p[P_SLEN], 1, NSTEP); }
 
-/* the rows of the selected track (rw[EV_ROWS]): their count, PLAY, QUANTIZE and + ADD included */
-static uint32_t ev_list(uint16_t *rw)
+/* streaming scan of the selected track's automation rows (only 128 B idx[MOTION_MAX] on stack, no 774 B rw[EV_ROWS]) */
+#define EVS_FIND 1u
+#define EVS_HASH 2u
+typedef struct {
+    uint32_t total;
+    uint32_t find_c, found_r;
+    uint32_t want_r;
+    uint16_t want_c, last_c;
+    uint32_t win_end, win_mask;
+    uint16_t *win;
+    uint32_t hash;
+    uint8_t flags;
+} ev_scan_t;
+
+static void ev_emit(ev_scan_t *sc, const track_t *t, uint16_t code)
+{
+    uint32_t n = sc->total++;
+    sc->last_c = code;
+    if (n < sc->win_end)
+        sc->win[n & sc->win_mask] = code;
+    if ((sc->flags & EVS_FIND) && sc->found_r == 0xFFFFFFFFu && code == sc->find_c)
+        sc->found_r = n;
+    if (n == sc->want_r)
+        sc->want_c = code;
+    if (sc->flags & EVS_HASH) {
+        uint32_t c = code;
+        if (c >> 8 == EVK_REC)
+            c ^= (uint32_t)motion.event[c & 0xFFu].place << 24 | (uint32_t)motion.event[c & 0xFFu].param << 16 |
+                 (uint32_t)(uint16_t)motion.event[c & 0xFFu].value << 8;
+        else if (ev_skd(c >> 8))
+            c ^= (uint32_t)ev_sval(&t->step[c & 0xFFu], c >> 8) << 16;
+        sc->hash = (sc->hash ^ c) * 16777619u;
+    }
+}
+static void ev_scan(ev_scan_t *sc) __attribute__((noinline));
+static void ev_scan(ev_scan_t *sc)
 {
     const track_t *t = TSEL;
     uint8_t idx[MOTION_MAX];
-    uint32_t m = motion_rows(song.sel, idx), len = ev_len(t), n = 0, j = 0, s, k;
-    static const uint8_t SK[4] = {EVK_CHANCE, EVK_RATCH, EVK_NUDGE, EVK_VEL};
-    rw[n++] = EVC(EVK_TOP, 0);
-    rw[n++] = EVC(EVK_QNT, 0);
+    uint32_t m = motion_rows(song.sel, idx), len = ev_len(t), j = 0, s, k;
+    ev_emit(sc, t, EVC(EVK_TOP, 0));
+    ev_emit(sc, t, EVC(EVK_QNT, 0));
     for (s = 0; s < NSTEP; s++) {
-        for (k = 0; s < len && k < 4u; k++)
-            if ((k == 3u ? ui.ev_vel && ev_vel_row(&t->step[s]) : !ev_sdef(&t->step[s], SK[k])) ||
-                ui.ev_keep == EVC(SK[k], s))
-                rw[n++] = EVC(SK[k], s);
+        for (k = EVK_CHANCE; s < len && k <= EVK_VEL; k++)
+            if ((k == EVK_VEL ? ui.ev_vel && ev_vel_row(&t->step[s]) : !ev_sdef(&t->step[s], k)) ||
+                ui.ev_keep == EVC(k, s))
+                ev_emit(sc, t, EVC(k, s));
         for (; j < m && (motion.event[idx[j]].place & 63u) == s; j++)
-            rw[n++] = EVC(EVK_REC, idx[j]);
+            ev_emit(sc, t, EVC(EVK_REC, idx[j]));
     }
-    rw[n++] = EVC(EVK_ADD, 0);
-    return n;
+    ev_emit(sc, t, EVC(EVK_ADD, 0));
+}
+
+/* the rows of the selected track (rw[EV_ROWS]): their count, PLAY, QUANTIZE and + ADD included (kept for tests) */
+static uint32_t ev_list(uint16_t *rw)
+{
+    ev_scan_t sc = {0};
+    sc.win = rw;
+    sc.win_end = EV_ROWS;
+    sc.win_mask = ~0u;
+    ev_scan(&sc);
+    return sc.total;
 }
 static uint32_t ev_row(uint32_t n) { return ui.ev_row < n ? ui.ev_row : n - 1u; }
-/* the row selected: its code (*np: the count) */
+/* the row selected: its code (*np: the count) (kept for tests) */
 static uint32_t ev_cur(uint16_t *rw, uint32_t *np)
 {
     uint32_t n = ev_list(rw);
     if (np)
         *np = n;
     return rw[ev_row(n)];
+}
+/* lightweight streaming queries: no rw[EV_ROWS] buffer on stack */
+static uint32_t ev_cur_code(uint32_t *np, uint32_t *rp)
+{
+    ev_scan_t sc = {0};
+    uint32_t r;
+    sc.want_r = ui.ev_row;
+    ev_scan(&sc);
+    r = ev_row(sc.total);
+    if (np)
+        *np = sc.total;
+    if (rp)
+        *rp = r;
+    return ui.ev_row < sc.total ? sc.want_c : sc.last_c;
+}
+static uint16_t ev_code_at(uint32_t r)
+{
+    ev_scan_t sc = {0};
+    sc.want_r = r;
+    ev_scan(&sc);
+    return r < sc.total ? sc.want_c : sc.last_c;
+}
+/* Keep the rows through three after the cursor (at least
+ * seven at the top). Count and visible rows come from the same scan even if
+ * live recording changes the list during a redraw. */
+static uint32_t ev_window(uint16_t vis[8])
+{
+    ev_scan_t sc = {0};
+    sc.win = vis;
+    sc.win_end = ui.ev_row < 3u ? 7u : ui.ev_row + 4u;
+    sc.win_mask = 7u;
+    ev_scan(&sc);
+    return sc.total;
 }
 /* the step a row is on (+ ADD: where it adds) */
 static uint32_t ev_step_of(uint32_t c)
@@ -242,38 +321,31 @@ static void ev_enter(void)
 /* the row showing c (after a move it may sit elsewhere in the order) */
 static void ev_follow(uint32_t c)
 {
-    uint16_t rw[EV_ROWS];
-    uint32_t n = ev_list(rw), r;
-    for (r = 0; r < n && rw[r] != c; r++)
-        ;
-    if (r < n)
-        ui.ev_row = (uint16_t)r;
+    ev_scan_t sc = {0};
+    sc.find_c = c;
+    sc.found_r = 0xFFFFFFFFu;
+    sc.flags = EVS_FIND;
+    ev_scan(&sc);
+    if (sc.found_r < sc.total)
+        ui.ev_row = (uint16_t)sc.found_r;
 }
 
 /* what the list shows (graph_signature): the rows, their values, the one selected, PLAY, QUANTIZE, + ADD's place */
 static uint32_t ev_sig(void)
 {
     const track_t *t = TSEL;
-    uint16_t rw[EV_ROWS];
-    uint32_t n = ev_list(rw), h = 2166136261u, i, c;
-    for (i = 0; i < n; i++) {
-        c = rw[i];
-        if (c >> 8 == EVK_REC)
-            c ^= (uint32_t)motion.event[c & 0xFFu].place << 24 | (uint32_t)motion.event[c & 0xFFu].param << 16 |
-                 (uint32_t)(uint16_t)motion.event[c & 0xFFu].value << 8;
-        else if (ev_skd(c >> 8))
-            c ^= (uint32_t)ev_sval(&t->step[c & 0xFFu], c >> 8) << 16;
-        h = (h ^ c) * 16777619u;
-    }
-    return (h ^ ev_row(n) * 2654435761u ^ ((uint32_t)ui.ev_step << 8 | ui.ev_id) * 104729u ^
+    ev_scan_t sc = {0};
+    sc.hash = 2166136261u;
+    sc.flags = EVS_HASH;
+    ev_scan(&sc);
+    return (sc.hash ^ ev_row(sc.total) * 2654435761u ^ ((uint32_t)ui.ev_step << 8 | ui.ev_id) * 104729u ^
             (uint32_t)motion_enabled(t) * 7919u ^ (uint32_t)t->p[P_SQNT] * 1299709u ^ ui.ev_vel * 15485863u) *
            16777619u;
 }
 
 static const char *ev_act_name(void)
 {
-    uint16_t rw[EV_ROWS];
-    uint32_t c = ev_cur(rw, 0), k = c >> 8;
+    uint32_t c = ev_cur_code(0, 0), k = c >> 8;
     if (k == EVK_TOP)
         return "CLEAR";
     if (k == EVK_ADD)
@@ -284,8 +356,7 @@ static const char *ev_act_name(void)
 }
 static int ev_act_ready(void)
 {
-    uint16_t rw[EV_ROWS];
-    uint32_t c = ev_cur(rw, 0), k = c >> 8;
+    uint32_t c = ev_cur_code(0, 0), k = c >> 8;
     if (chain_busy())
         return 0;
     if (k == EVK_TOP)
@@ -348,16 +419,16 @@ static void ev_step_knob(track_t *t, uint32_t slot, int32_t s, uint32_t c)
 static void ev_knob(uint32_t slot, int32_t s)
 {
     track_t *t = TSEL;
-    uint16_t rw[EV_ROWS];
-    uint32_t n, c = ev_cur(rw, &n), r = ev_row(n), k = c >> 8, i, step, id;
+    uint32_t n, r, c = ev_cur_code(&n, &r), k = c >> 8, i, step, id;
     const motion_event_t *e;
     const param_desc_t *d;
     if (slot == 0u) {
         uint32_t to = (uint32_t)clamp((int32_t)r + s, 0, (int32_t)n - 1);
         if (to != r) {                                  /* another row: the one edited may leave the list now */
+            uint16_t tc = ev_code_at(to);
             ui.ev_keep = 0;
             ui.ev_row = (uint16_t)to;
-            ev_follow(rw[to]);
+            ev_follow(tc);
         }
         return;
     }
@@ -433,8 +504,7 @@ static void ev_knob(uint32_t slot, int32_t s)
 static void ev_oct(void)
 {
     track_t *t = TSEL;
-    uint16_t rw[EV_ROWS];
-    uint32_t c = ev_cur(rw, 0), k = c >> 8;
+    uint32_t c = ev_cur_code(0, 0), k = c >> 8;
     int32_t at;
     if (ev_busy())
         return;
@@ -508,8 +578,7 @@ static int sd_takes(const step_t *s, uint32_t k) { return step_on(s) || (k == EV
 static void ev_delete(void)
 {
     track_t *t = TSEL;
-    uint16_t rw[EV_ROWS];
-    uint32_t n, c = ev_cur(rw, &n), r = ev_row(n), k = c >> 8;
+    uint32_t n, r, c = ev_cur_code(&n, &r), k = c >> 8;
     const motion_event_t *e;
     if (k == EVK_TOP || k == EVK_QNT || k == EVK_ADD) {
         ui_message("NOTHING TO DELETE");

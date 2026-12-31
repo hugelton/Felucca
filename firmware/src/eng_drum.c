@@ -183,16 +183,17 @@ static void step_to_grid(step_t *s)
 
 static drum_lane_t *drum_kit_of(const track_t *t)
 {
-    return t >= &trk[0] && t < &trk[NPART] ? (drum_lane_t *)ENG_MEM(t - trk) : 0;
+    return trk_contains(t) ? (drum_lane_t *)ENG_MEM(trk_idx(t)) : 0;
 }
 
 /* the lane voice v plays, 0 when it plays none (any more) */
 static drum_lane_t *drum_lane_of(track_t *t, const voice_t *v)
 {
     drum_lane_t *K = drum_kit_of(t), *L;
-    uint32_t i = (uint32_t)(v - t->v);
-    if (!K || i >= NVOICE)
+    uint32_t i;
+    if (!K || !voice_contains(t, v, NVOICE))
         return 0;
+    i = voice_idx(t, v);
     L = &K[(uint32_t)v->s[0] & (DV_NLANE - 1u)];
     return L->owner == i + 1u ? L : 0;
 }
@@ -212,10 +213,11 @@ static voice_t *drum_reuse(track_t *t, uint32_t note)
 static void drum_note_on(track_t *t, voice_t *v)
 {
     drum_lane_t *K = drum_kit_of(t), *L;
-    uint32_t i = (uint32_t)(v - t->v), role, lane;
+    uint32_t i, role, lane;
     int32_t st;
-    if (!K || i >= NVOICE)
+    if (!K || !voice_contains(t, v, NVOICE))
         return;
+    i = voice_idx(t, v);
     role = drum_gm(t->p, v->note, &st);
     lane = drum_lane(v->note);
     L = &K[(uint32_t)v->s[0] & (DV_NLANE - 1u)];
@@ -294,12 +296,10 @@ static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     if (dv_uses_metal(L->c.type) && (L->v.live || L->v.trig))
         dv_metal_run(&L->mb, mb, n);
     dv_run(&L->c, &L->v, mb, y, n);
-    if ((drum_mute[(uint32_t)(t - trk) % NPART] >> ((uint32_t)v->s[0] & (DV_NLANE - 1u))) & 1u)
+    if ((drum_mute[trk_idx(t)] >> ((uint32_t)v->s[0] & (DV_NLANE - 1u))) & 1u)
         return;                                          /* (a muted lane rings on unheard) */
-    if (drv > 0) {                                       /* DRV: x1..x4 into the soft clip, the level kept (Q12) */
-        g = 4096 + drv * 3 * 4096 / 127;
-        mk = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * g) >> 12));
-    }
+    if (drv > 0)                                         /* DRV: x1..x4 into the soft clip, the level kept (Q12) */
+        dv_drive(&g, &mk, 4096 + drv * 3 * 4096 / 127);
     for (i = 0; i < n; i++) {                            /* x1.25 and the knee below, in 32 bits */
         int32_t s = y[i];
         if (g)

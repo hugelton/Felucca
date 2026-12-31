@@ -27,13 +27,15 @@ static __attribute__((noinline)) void click_render(int32_t *out, uint32_t n)
 {
     uint32_t i;
     int32_t s, c, k, env, g;
-    if (click_req) {
-        uint32_t down = click_req == 2u;
+    uint8_t req = click_req;
+    if (req) {
+        uint32_t down = req == 2u;
+        uint8_t lv = click_lvl;
         clk.s = 0;                                  /* (from 0: no step at the start) */
         clk.c = CLICK_AMP;
         clk.k = down ? CLICK_K_DOWN : CLICK_K_BEAT;
         clk.env = 32767;
-        clk.g = CLICK_GAIN[click_lvl % 3u] >> (down ? 0 : 1);   /* Q12: the downbeat x1, a beat x0.5 (-6 dB) */
+        clk.g = CLICK_GAIN[lv < 3u ? lv : 0u] >> (down ? 0 : 1);   /* Q12: the downbeat x1, a beat x0.5 (-6 dB) */
         click_req = 0;
     }
     if (clk.env <= 0)

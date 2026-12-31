@@ -20,7 +20,7 @@ typedef struct {
     uint8_t qnt[NTRK];                       /* each track's QUANTIZE (P_SQNT) as saved */
     motion_store_t motion;
 } chain_pattern_t;
-static chain_config_t chain_config;
+static chain_config_t chain_config __attribute__((section(".pool")));
 static struct {
     chain_pattern_t source[4];
     chain_config_t config;
@@ -31,18 +31,25 @@ static struct {
     uint8_t clk;                             /* the track whose loop counts the section (chain_clock) */
     uint8_t rec;
     uint32_t carry;
-} chain;
+} chain __attribute__((section(".pool")));
 /* a silent lane: its steps (empty: nothing plays) and its timing (a 4/4 bar of 1/16: the section's length when every
  * track is silent) */
 static const step_t chain_silent[NSTEP] = {{{0}}};
+static const step_t chain_silent_step;
 #define CHAIN_SIL_LEN 16
 #define CHAIN_SIL_DIV 2                      /* 1/16 */
 
 #define ND_NONE 0u                      /* track_t nd_late / nd_early: nothing latched (seq_tick; else its seq_pos + 1) */
 static void seq_release(track_t *t);
-static void seq_stop(void);
+static __attribute__((noinline)) void seq_stop(void);
 static uint32_t div_samples(uint32_t div);
 static uint32_t step_samples(const track_t *t, uint32_t period, uint32_t idx);
+static inline uint32_t div_samples_q(uint32_t quarter, uint32_t div)
+{
+    if (div < 4u)
+        return quarter >> div;
+    return div < 6u ? quarter / DIV_DEN[div] : div < 10u ? quarter << (div - 5u) : quarter / DIV_DEN[div % 6u];
+}
 
 static chain_row_t chain_row_of(uint32_t slot, uint32_t repeat)   /* a section with all four tracks on one slot */
 {
@@ -101,11 +108,19 @@ static uint32_t chain_clock(const chain_row_t *r)
 static int chain_owns(uint32_t id) { return (id >= P_SLEN && id <= P_SGATE) || id == P_SQNT; }
 static const step_t *seq_steps(const track_t *t)
 {
-    uint32_t k = (uint32_t)(t - trk), s;
+    uint32_t k = trk_idx(t), s;
     if (!chain.running)
         return t->step;
     s = chain.lane[k];
     return s < 4u ? chain.source[s].step[k] : chain_silent;
+}
+static const step_t *seq_step_at(const track_t *t, uint32_t idx)
+{
+    uint32_t k = trk_idx(t), s;
+    if (!chain.running)
+        return &t->step[idx];
+    s = chain.lane[k];
+    return s < 4u ? &chain.source[s].step[k][idx] : &chain_silent_step;
 }
 static void motion_restore(track_t *t);
 /* a section starts (chain_start, chain_tick: once a section, not per block; not inlined: off the audio ISR's loop) */
@@ -170,13 +185,13 @@ static void chain_stop(void)
     song.rec = chain.rec;
     chain.running = 0;
 }
-static void chain_tick(uint32_t n)
+static void chain_tick_q(uint32_t n, uint32_t quarter)
 {
     const track_t *t = &trk[chain.clk % NTRK];
     uint32_t length;
     if (!chain.running || t->seq_pos >= 0x7FFFFFFFu || t->seq_idx + 1u != (uint32_t)t->p[P_SLEN])
         return;
-    length = step_samples(t, div_samples((uint32_t)t->p[P_SDIV]), t->seq_idx);
+    length = step_samples(t, div_samples_q(quarter, (uint32_t)t->p[P_SDIV]), t->seq_idx);
     if (t->seq_pos + n < length)
         return;
     if (chain.remaining > 1u) {
@@ -192,3 +207,4 @@ static void chain_tick(uint32_t n)
     chain.remaining = chain.config.row[chain.row].repeat;
     chain_apply();
 }
+static void chain_tick(uint32_t n) { chain_tick_q(n, beat_samples()); }

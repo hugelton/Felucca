@@ -14,9 +14,10 @@ static volatile uint8_t kt_dn[KT_ROWKEYS];   /* driven readings since the main l
 static inline void kt_sample(int32_t n, uint32_t v, uint32_t driven)
 {
     if (driven && n >= 0 && n < (int32_t)KT_ROWKEYS) {
+        uint8_t c = kt_dn[n];
         kt_d[n] = (uint16_t)v;
-        if (kt_dn[n] < 255u)
-            kt_dn[n]++;
+        if (c < 255u)
+            kt_dn[n] = (uint8_t)(c + 1u);
     }
 }
 #define KT_HELD(col, rowbit) (kt_on && FM1_KEYMAP[rowbit][col] >= 14 && \

@@ -22,7 +22,10 @@ static struct {
     uint8_t env_src;                                 /* what lo / hi were decoded for */
     uint32_t env_a, env_b, env_len, env_gen;         /* (env_gen: smp_user_gen, a re-upload of the same length) */
     int8_t lo[SP_COLS], hi[SP_COLS];                 /* per column: smallest / largest sample >> 9 */
-} sp;
+} sp __attribute__((section(".pool")));
+
+static void slice_knob(uint32_t slot, int32_t steps) __attribute__((noinline));
+static void slice_act(uint32_t c) __attribute__((noinline));
 
 static int slice_page_ok(void) { return ENGINES[TSEL->eng_req % NENGINES] == &ENG_SLICE; }
 static int slice_page_on(void) { return !ui.home && cur_page()->graph == GR_SLICES && slice_page_ok(); }

@@ -5,9 +5,10 @@
  * pos/rendered use fixed musical units (GRID per quarter), independent of BPM.
  * Sequencers/ARPs convert those units with fractional carries; tempo changes
  * cannot change the clock's accumulated musical phase. */
+#define MIDI_PULSE_UNITS (MIDI_CLOCK_GRID / 24u)
 static struct {
     uint32_t pos, rendered, last_ms, start_ms, interval_ms;
-    uint32_t pulse_units, interp_q8, tempo_ms;
+    uint32_t interp_q8, tempo_ms;
     uint8_t mode, have_pulse, tempo_valid, tempo_n;
 } midi_clock;
 
@@ -39,7 +40,7 @@ static uint32_t midi_clock_scale(uint32_t value, uint32_t new_period, uint32_t o
 
 static uint32_t midi_clock_period(uint32_t quarter, uint32_t div)
 {
-    return div < 6u ? quarter / DIV_DEN[div] : div < 10u ? quarter << (div - 5u) : quarter / DIV_DEN[div % 6u];
+    return div_samples_q(quarter, div);
 }
 
 static uint32_t midi_clock_scale_phase(uint32_t value, uint32_t new_period, uint32_t old_period, midi_grid_t *grid)
@@ -105,23 +106,23 @@ static __attribute__((noinline)) void midi_clock_pulse(uint32_t ms)
         if (!midi_clock.have_pulse) {
             /* Enter a fresh start before later clocks in the same queue are
              * consumed; the start sentinel must not discard their progress. */
+            uint32_t q = beat_samples();
             for (uint32_t i = 0; i < NTRK; i++) {
-                seq_tick(&trk[i], 0);
-                if (trk[i].arp_pos == 0xFFFFFFFu) arp_step(&trk[i], 0, 0);
+                seq_tick_q(&trk[i], 0, q);
+                if (trk[i].arp_pos == 0xFFFFFFFu) arp_step_q(&trk[i], 0, 0, q);
             }
         }
         if (midi_clock.have_pulse) {
             uint32_t interval = ms - midi_clock.last_ms;
             if (interval >= 8u && interval <= 80u)
                 midi_clock.interval_ms = interval;
-            midi_clock.pos += MIDI_CLOCK_GRID / 24u;
+            midi_clock.pos += MIDI_PULSE_UNITS;
         }
         midi_clock.have_pulse = 1;
     }
-    midi_clock.pulse_units = MIDI_CLOCK_GRID / 24u;
     if (!midi_clock.interval_ms)
         midi_clock.interval_ms = beat_samples() * 1000u / ((uint32_t)FS * 24u);
-    midi_clock.interp_q8 = midi_clock.pulse_units * 256u / midi_clock.interval_ms;
+    midi_clock.interp_q8 = MIDI_PULSE_UNITS * 256u / midi_clock.interval_ms;
     midi_clock.last_ms = ms;
 }
 
@@ -135,8 +136,8 @@ static uint32_t midi_clock_advance(uint32_t now)
     if (elapsed > midi_clock.interval_ms)
         elapsed = midi_clock.interval_ms;
     offset = elapsed * midi_clock.interp_q8 >> 8;
-    if (offset >= midi_clock.pulse_units)
-        offset = midi_clock.pulse_units - 1u;
+    if (offset >= MIDI_PULSE_UNITS)
+        offset = MIDI_PULSE_UNITS - 1u;
     target = midi_clock.pos + offset;
     n = (int32_t)(target - midi_clock.rendered) > 0 ? target - midi_clock.rendered : 0u;
     if (n > MIDI_CLOCK_GRID / 2u)

@@ -157,7 +157,31 @@ static uint8_t sync_reload;                  /* engine / preset / project / user
 #define LG_Y_GRAPH 136
 #define LG_H_GRAPH 62
 
+static void str_cat(char *d, const char *s, uint32_t n) __attribute__((noinline));
+static void str_cat(char *d, const char *s, uint32_t n)
+{
+    uint32_t l = str_len(d);
+    if (l < n)
+        str_cpy(d + l, s, n - l);
+}
+
 static struct {
+    uint64_t plk_rm, plk_acc;    /* .. the grid's step keys pressed on a hit (bit = step): it goes when the key is let
+                                  * go, unless the key was held for a lock (its accent: plk_acc) */
+    uint32_t menu_sig, home_t0;  /* HOME press time (btn_hold) */
+    uint32_t rec_t0;             /* REC press time: a tap arms (btn_hold, no hold: held, REC opens its layer) */
+    uint32_t save_t0;            /* SAVE press time (btn_hold: held = UNDO) */
+    uint32_t ly_t0;              /* the layer button's press time | 1, LY_* bits (ui_layer.c layer_gesture) */
+    uint32_t layer_sig;          /* drawn-state cache of the map */
+    uint32_t enc_t[NE];
+    uint32_t col_sig[4];         /* drawn-state cache of the four cards */
+    uint32_t graph_sig, head_sig, foot_sig, frame;
+    uint16_t menu_scroll;        /* continuous ABOUT + CREDITS position, pixels */
+    uint16_t ev_row;             /* SEQ > AUTOMATION (ui_events.c ev_*): the row selected (0 PLAY / CLEAR, 1 QUANTIZE, the
+                                  * last + ADD; 1.2: up to EV_ROWS, past 255) */
+    uint16_t ev_keep;            /* .. the CHANCE / RATCH / NUDGE row being edited (its EVC code, 0 none): listed at its default */
+    uint16_t pg_down;            /* page buttons down (panel ids) that act when let go */
+    int16_t roll_bpm;            /* the BPM last drawn */
     uint8_t home;
     uint8_t page;                /* index into PAGES */
     uint8_t fam_last[FAM_COUNT]; /* last page used per family */
@@ -168,47 +192,32 @@ static struct {
     uint8_t plk_src;             /* parameter locks (ui_input.c lock_*): the sound page whose KNOB 1..4 a step held
                                   * locks, PAGES index + 1; 0 = HOME's four */
     uint8_t plk_lane, plk_trk;   /* .. the grid: the lane and the track of the hits plk_rm takes away */
-    uint64_t plk_rm, plk_acc;    /* .. the grid's step keys pressed on a hit (bit = step): it goes when the key is let
-                                  * go, unless the key was held for a lock (its accent: plk_acc) */
     uint8_t hot_col, hot_t;      /* column whose knob was just turned (drawn white) */
     uint8_t menu;                /* 0 off, 1 list, 2 about + credits, 3 info (1.2) (HOME held) */
     uint8_t menu_sel;            /* MENU: the row (menu_items.c MI_*; its tab MI_TAB), kept while the device runs */
     uint8_t menu_row[5];         /* MENU: the row last picked in each tab, from its first (ALGORITHM comes back to it) */
-    uint16_t menu_scroll;        /* continuous ABOUT + CREDITS position, pixels */
-    uint32_t menu_sig, home_t0;  /* HOME press time (btn_hold) */
     uint8_t force;               /* full redraw pending */
     uint8_t msg_t;               /* transient message frames */
     uint8_t help_t;              /* 1.5, MENU > HELP ON: frames the page's hint stays in the footer (ui_help.c) */
     uint8_t bpm_t;               /* frames the BPM stays highlighted after a SELECT turn */
     uint8_t act;                 /* action pages: the column whose action OCT+ does, + 1; 0 = none (act_col) */
     uint8_t tl_clean;            /* SAVE > TOOLS: KNOB 2 turned on past INIT, CLEAN INIT picked (1.5.5, #190) */
-    uint32_t rec_t0;             /* REC press time: a tap arms (btn_hold, no hold: held, REC opens its layer) */
-    uint32_t save_t0;           /* SAVE press time (btn_hold: held = UNDO) */
     uint8_t confirm;             /* the OCT- / OCT+ dialog: CF_*, 0 = none */
     uint8_t confirm_trk;         /* the track it clears, the slot it overwrites */
     uint8_t uslot;               /* SAVE > USER: the selected user preset slot */
     uint8_t ppick;               /* SAVE > PHRASES: the pattern picked (pat_count list index) */
     uint8_t song_row;            /* SONG: the section selected, count selects + ADD */
     uint8_t song_trk;            /* SONG: the lane (track) selected, 0..NTRK-1 */
-    uint16_t ev_row;             /* SEQ > AUTOMATION (ui_events.c ev_*): the row selected (0 PLAY / CLEAR, 1 QUANTIZE, the
-                                  * last + ADD; 1.2: up to EV_ROWS, past 255) */
     uint8_t ev_step, ev_id;      /* .. + ADD: the step and the parameter (or EV_CHANCE, EV_RATCH, EV_NUDGE, EV_VEL) it
                                   * adds on */
-    uint16_t ev_keep;            /* .. the CHANCE / RATCH / NUDGE row being edited (its EVC code, 0 none): listed at its default */
     uint8_t ev_vel;              /* .. 1.5: the VEL rows shown (+ ADD VEL's SHOW / HIDE; off when the page is entered) */
     uint8_t uboot;               /* main.c: seconds left before UPDATE MODE (OCT- + OCT+ held), 0 = none */
-    uint32_t ly_t0;              /* the layer button's press time | 1, LY_* bits (ui_layer.c layer_gesture) */
     uint8_t ly;                  /* the layer whose button is down (LAYER_*), 0 = none */
     uint8_t layer;               /* the layer whose map is shown (LAYER_*), 0 = none */
     uint8_t lock;                /* #83: the layer locked open by a double tap (LAYER_*), 0 = none (ui_layer.c) */
-    uint16_t pg_down;            /* page buttons down (panel ids) that act when let go */
-    uint32_t layer_sig;          /* drawn-state cache of the map */
     char msg[24];
     char msg2[24];               /* a second message, shown when the first is over */
-    uint32_t enc_t[NE];
-    /* drawn-state cache */
-    char col[4][32];
-    uint32_t graph_sig, head_sig, foot_sig, frame;
+    char col[4][14];             /* last drawn value per card (for rolling digits & tests/ui_render.c) */
     /* rolling digits (ui_draw.c roll_*): the four card values and the header BPM */
     struct {
         char from[7];            /* the value rolling out; "" = idle */
@@ -216,7 +225,6 @@ static struct {
         int8_t dir;              /* +1: it went up (the old digit leaves upward), -1: down */
         uint8_t sig;             /* a card: what its value is of (label, unit, track, engine, palette) */
     } roll[5];
-    int16_t roll_bpm;            /* the BPM last drawn */
     struct {                     /* MIDI LEARN (midi_learn.c; here, not loose globals: the audio ISR's data keeps its
                                   * layout and its cost, tests/target_budget.py) */
         uint8_t on;              /* MIDI LEARN is on */
@@ -266,7 +274,7 @@ static struct {
     uint32_t idle;               /* fm1_ms of the last panel input (or blocker) */
     uint32_t t;                  /* fm1_ms of the last panel command (SLPIN, SLPOUT) */
     uint32_t eat_t;              /* fm1_ms of the last swallowed knob detent */
-} scrn;
+} scrn __attribute__((section(".pool")));
 static uint32_t scr_get(void)                          /* the MENU's value: 0 NEVER .. 4 60 MIN */
 {
     return ui_scr < NELEM(SCR_DEC) ? SCR_DEC[ui_scr] : SCR_DEF;
@@ -438,9 +446,6 @@ static int page_visible(uint32_t i)
 #if FELUCCA_SLICE
     if (PAGES[i].graph == GR_SLICES)
         return ENGINES[TSEL->eng_req % NENGINES] == &ENG_SLICE;
-#else
-    if (PAGES[i].graph == GR_SLICES)
-        return 0;
 #endif
     return !(PAGES[i].fam == FAM_EDIT && PAGES[i].id[0] >= P_FM1_ATK &&
              PAGES[i].id[0] <= P_FM4_LEVEL) || (FELUCCA_FM4 && TSEL->eng_req % NENGINES == ENGI_DIGITAL);
@@ -460,8 +465,7 @@ static void ui_say(const char *a, const char *b)
 {
     uint32_t n;
     str_cpy(ui.msg, a, sizeof ui.msg);
-    n = str_len(ui.msg);
-    str_cpy(ui.msg + n, b, sizeof ui.msg - n);
+    str_cat(ui.msg, b, sizeof ui.msg);
     n = str_len(ui.msg);
     ui.msg_t = (uint8_t)(n > 25u ? 90u : 40u + 2u * n);   /* (1.8: longer words stay longer, ~0.7..1.5 s) */
     ui.msg2[0] = 0;
@@ -527,7 +531,7 @@ static int help_on(void) { return (ui_prefs2 & (PREF_HELP >> 16)) != 0u; }
 /* 1.5.5 (#208): a MIDI IN note into track k lights its number cushion for MLIT_MS (the header's for the selected track,
  * HOME TRACKS / LEVELS, the MIXER); midi_lit_ms[k]: fm1_ms | 1 of the last (ui_input.c midi_take), 0 none */
 #define MLIT_MS 90u
-static uint32_t midi_lit_ms[NTRK];
+static uint32_t midi_lit_ms[NTRK] __attribute__((section(".pool")));
 static int midi_lit(uint32_t k) { return midi_lit_ms[k % NTRK] && (fm1_ms | 1u) - midi_lit_ms[k % NTRK] < MLIT_MS; }
 static void help_start(void) { ui.help_t = (uint8_t)(help_on() ? HELP_FRAMES : 0u); }
 static void page_entered(void)
@@ -718,7 +722,7 @@ static struct {
     uint32_t t;                                        /* fm1_ms of the last touch of the cursor's step */
     uint16_t prev, steps;                              /* the playhead at the last poll, the steps it has gone since */
     uint8_t hold;
-} follow;
+} follow __attribute__((section(".pool")));
 
 static void follow_hold(void)
 {
@@ -867,31 +871,30 @@ static int seq_is_empty(const track_t *t)
  * a pattern load drops it all (the steps it was on are gone) */
 enum { UNDO_SOUND = 1, UNDO_PAT = 2, UNDO_MOT = 4 };
 static struct {
-    uint8_t trk;                 /* track + 1, 0 = nothing to undo */
-    uint8_t keep;                /* the track is as the last load left it (undo.after): a next load keeps the copy */
-    uint8_t what;                /* UNDO_SOUND | UNDO_PAT: what the loads since the copy changed (undo_swap) */
-    uint8_t eng, preset, user, patn;
-    uint8_t fm6_slot;            /* the track's FM6 patch and its SLOT (eng_fm6.c): an edited or a project's */
-    uint8_t fm6[FP_SIZE + 1u];   /* patch is the track's own, not a factory one */
-    int16_t p[P_COUNT];
-    step_t step[NSTEP];
-    motion_store_t motion_backup; /* one track only, swaps with the shared event pool on undo */
     uint32_t after;              /* track_sig right after the last load */
     uint32_t pat;                /* pat_sig[] of the copy */
     uint32_t from_h;             /* pat_from_h[], pat_from[] of the copy (the header's slot letter) */
-    uint8_t from;
     uint32_t t_ms;               /* time of the last load (the editor's SETs after it belong to it) */
+    uint8_t trk;                 /* track + 1, 0 = nothing to undo */
+    uint8_t keep;                /* the track is as the last load left it (undo.after): a next load keeps the copy */
+    uint8_t what;                /* UNDO_SOUND | UNDO_PAT: what the loads since the copy changed (undo_swap) */
+    uint8_t eng, preset, user, patn, from;
+    uint8_t fm6_slot;            /* the track's FM6 patch and its SLOT (eng_fm6.c): an edited or a project's */
+    uint8_t fm6[FP_SIZE + 1u];   /* patch is the track's own, not a factory one */
+    int8_t p[P_COUNT];
+    step_t step[NSTEP];
+    motion_store_t motion_backup; /* one track only, swaps with the shared event pool on undo */
 } undo __attribute__((section(".pool")));   /* (main loop only: off the audio code's .bss) */
 static uint8_t undo_depth;       /* loads nest (an engine jump loads its first preset): the outer one counts;
                                   * felucca_init / project_load raise it to take no copy at all */
-static uint32_t pat_sig[NTRK];   /* steps_sig of the pattern the last pattern load put into each track: such
+static uint32_t pat_sig[NTRK] __attribute__((section(".pool")));   /* steps_sig of the pattern the last pattern load put into each track: such
                                   * steps, untouched, are replaced by the next pattern without asking */
-static uint8_t pat_last[NTRK];   /* that pattern's list index + 1, 0 = none */
+static uint8_t pat_last[NTRK] __attribute__((section(".pool")));   /* that pattern's list index + 1, 0 = none */
 /* the header's slot letter (ui_draw.c head_slot): the PROJECT slot each track's working pattern came from (the last
  * PROJECT load or save: 1..4 = A..D; 0 none: power-on, a PHRASES pattern, the editor's restore) and pat_from_sig() of
  * it then: an edit since shows the letter with a mark */
-static uint8_t pat_from[NTRK];
-static uint32_t pat_from_h[NTRK];
+static uint8_t pat_from[NTRK] __attribute__((section(".pool")));
+static uint32_t pat_from_h[NTRK] __attribute__((section(".pool")));
 static uint8_t load_from;        /* a sound load (the outer one): the engine before it (load_end) */
 static uint8_t load_mo;          /* .. the track's motion paused while the sound changes: bit 0 set, bit 1 it was ON */
 
@@ -976,6 +979,27 @@ static void mom_back(const track_t *t)            /* a sound load into t (0: a p
         }
     mom.n = (uint8_t)k;
 }
+static void undo_capture(track_t *t, uint32_t what) __attribute__((noinline));
+static void undo_capture(track_t *t, uint32_t what)
+{
+    uint32_t i = trk_index(t), k;
+    undo.trk = (uint8_t)(i + 1u);
+    undo.what = (uint8_t)what;
+    undo.keep = 0;
+    undo.eng = t->eng_req;
+    undo.preset = t->preset;
+    undo.user = t->user;
+    for (k = 0; k < P_COUNT; k++)
+        undo.p[k] = (int8_t)t->p[k];
+    memcpy(undo.step, t->step, sizeof undo.step);
+    memcpy(undo.fm6, fm6_patch[i], FP_SIZE);
+    undo.fm6_slot = fm6_slot[i];
+    undo.pat = pat_sig[i];
+    undo.from = pat_from[i];
+    undo.from_h = pat_from_h[i];
+    undo.patn = pat_last[i];
+    motion_snapshot_track(t, &undo.motion_backup);
+}
 static void load_begin(track_t *t, uint32_t what)
 {
     uint32_t i = trk_index(t);
@@ -991,20 +1015,7 @@ static void load_begin(track_t *t, uint32_t what)
         load_motion_hold(t, what);
         return;
     }
-    undo.trk = (uint8_t)(i + 1u);
-    undo.what = (uint8_t)what;
-    undo.eng = t->eng_req;
-    undo.preset = t->preset;
-    undo.user = t->user;
-    memcpy(undo.p, t->p, sizeof undo.p);
-    memcpy(undo.step, t->step, sizeof undo.step);
-    memcpy(undo.fm6, fm6_patch[i], FP_SIZE);
-    undo.fm6_slot = fm6_slot[i];
-    undo.pat = pat_sig[i];
-    undo.from = pat_from[i];
-    undo.from_h = pat_from_h[i];
-    undo.patn = pat_last[i];
-    motion_snapshot_track(t, &undo.motion_backup);
+    undo_capture(t, what);
     load_motion_hold(t, what);
 }
 
@@ -1039,7 +1050,7 @@ static void load_extend(track_t *t)
  * the same knob of the same gesture), on the same track, nothing else changed and less than 1.5 s apart, shares the
  * copy from before its first detent; tag 0 (an add, a delete, a clear, a kind) always takes its own.
  * motion_undo_done after each */
-static uint32_t undo_mot_tag;
+static uint32_t undo_mot_tag __attribute__((section(".pool")));
 /* what an edit's copy compares (undo.after): the motion; with the steps (UNDO_PAT: step_undo_take) the steps too */
 static uint32_t edit_sig(const track_t *t) { return undo.what & UNDO_PAT ? motion_sig(t) ^ steps_sig(t) : motion_sig(t); }
 static void edit_undo_take(track_t *t, uint32_t tag, uint32_t what)
@@ -1049,21 +1060,7 @@ static void edit_undo_take(track_t *t, uint32_t tag, uint32_t what)
         edit_sig(t) == undo.after && fm1_ms - undo.t_ms < 1500u)
         return;
     undo_mot_tag = tag;
-    undo.trk = (uint8_t)(i + 1u);
-    undo.what = (uint8_t)what;
-    undo.eng = t->eng_req;
-    undo.preset = t->preset;
-    undo.user = t->user;
-    memcpy(undo.p, t->p, sizeof undo.p);
-    memcpy(undo.step, t->step, sizeof undo.step);
-    memcpy(undo.fm6, fm6_patch[i], FP_SIZE);
-    undo.fm6_slot = fm6_slot[i];
-    undo.pat = pat_sig[i];
-    undo.from = pat_from[i];
-    undo.from_h = pat_from_h[i];
-    undo.patn = pat_last[i];
-    motion_snapshot_track(t, &undo.motion_backup);
-    undo.keep = 0;
+    undo_capture(t, what);
 }
 static void motion_undo_take(track_t *t, uint32_t tag) { edit_undo_take(t, tag, UNDO_MOT); }
 /* 1.2: a step's CHANCE / RATCH edited on SEQ > AUTOMATION (ui_events.c): the swap puts back the steps (and LEN DIV
@@ -1113,7 +1110,7 @@ static void undo_swap(void)
             if (!param_kept(i)) {
                 int16_t v = t->p[i];
                 t->p[i] = undo.p[i];
-                undo.p[i] = v;
+                undo.p[i] = (int8_t)v;
             }
     }
     if (undo.what & UNDO_PAT) {
@@ -1132,7 +1129,7 @@ static void undo_swap(void)
         for (i = P_SLEN; i <= P_SGATE; i++) {
             int16_t v = t->p[i];
             t->p[i] = undo.p[i];
-            undo.p[i] = v;
+            undo.p[i] = (int8_t)v;
         }
         for (i = 0; i < NSTEP; i++) {
             step_t s = t->step[i];
@@ -1261,8 +1258,8 @@ static void pat_load_ui(track_t *t, uint32_t n)
     pat_label(n, tag, nm);
     pat_load(t, n);
     str_cpy(b, tag, sizeof b);
-    str_cpy(b + str_len(b), " ", 2);
-    str_cpy(b + str_len(b), nm, sizeof b - str_len(b));
+    str_cat(b, " ", sizeof b);
+    str_cat(b, nm, sizeof b);
     ui_say("LOADED ", b);
 }
 
@@ -1769,12 +1766,9 @@ static void track_select(uint32_t i)
 /* Pages whose purpose is an action (SAVE > USER, PHRASES, PROJECT, TOOLS, EDIT > SLICES, SEQ > AUTOMATION): the knobs pick,
  * OCT+ does it, OCT- cancels the picked action or goes HOME (ui_input.c). There OCT- / OCT+ do not
  * shift the octave */
-static int go_id(uint32_t id) { return id == G_LOAD || id == G_SAVE || id == G_CLRSEQ || id == G_INITSND; }
-
 static uint32_t act_cols(void)                   /* the columns that are actions, a bit each; 0 = not such a page */
 {
     const page_t *pg = cur_page();
-    uint32_t c, m = 0;
     if (ui.home)
         return 0;
     if (pg->graph == GR_EVENTS) return 16u;     /* AUTOMATION: no knob is an action; OCT+ by the row (ev_oct) */
@@ -1789,11 +1783,7 @@ static uint32_t act_cols(void)                   /* the columns that are actions
         return slice_page_ok() ? 12u : 0u;       /* SPLIT JOIN (a SLICE track only) */
     if (pg->graph == GR_SLOTS)
         return 14u;                              /* PROJECT: ERASE (1.5.5, #199) LOAD SAVE */
-    if (pg->scope == SC_GLOBAL)
-        for (c = 0; c < 4u; c++)
-            if (go_id(pg->id[c]))
-                m |= 1u << c;
-    return m;
+    return 0;
 }
 
 /* the action OCT+ does: its column + 1, 0 = none picked yet (PHRASES has LOAD only) */
@@ -1823,7 +1813,7 @@ static const char *act_name(uint32_t c)          /* column c's action (the foote
         return c == 3u ? "JOIN" : "SPLIT";
     if (cur_page()->graph == GR_SLOTS && (c & 3u) == 1u)
         return "ERASE";
-    return id == G_CLRSEQ ? "CLEAR" : id == G_INITSND ? "INIT" : id == G_LOAD ? "LOAD" : "SAVE";
+    return id == G_LOAD ? "LOAD" : "SAVE";
 }
 
 /* the picked action would do something now (OCT+ breathes): another pattern, a used slot, stopped for
@@ -1854,7 +1844,5 @@ static int act_ready(void)
         return project_used((uint32_t)song.g[G_SLOT] - 1u);
     if (id == G_SAVE)
         return !song.playing;
-    if (id == G_CLRSEQ)
-        return !seq_is_empty(TSEL);
     return 1;
 }

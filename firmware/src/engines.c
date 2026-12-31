@@ -13,9 +13,9 @@
  * Sized by the largest, ADPCM when it is built (else PHYS, 3 x SYMP's slot); an engine that needs more than ENG_MEM_PART grows it for
  * every part (x NPART of the pool). Zero-initialised pool section: main.c fm1_cstart clears it. */
 #if FELUCCA_ADPCM
-#define ENG_MEM_PART 13344u    /* ADPCM: its 192 ms echo line, 8 voices and the DSP (13288 B; the host's pointers 13320) */
+#define ENG_MEM_PART (sizeof(void *) == 4 ? 13288u : 13320u)    /* ADPCM: its 192 ms echo line, 8 voices and the DSP (13288 B; the host's pointers 13320) */
 #else
-#define ENG_MEM_PART 12888u
+#define ENG_MEM_PART (sizeof(void *) == 4 ? 11296u : 11328u)    /* PHYS: 3 x phys_slot_t (11292 B target; 11328 B host with 64-bit pointers) */
 #endif
 static union {
     uint64_t align;
@@ -83,17 +83,15 @@ static inline uint32_t eng_idx(uint32_t e) { return e < NENGINES ? e : 0u; }
  * engine's state is in it. An engine without memory leaves it as it is: a switch back finds its state. */
 static void eng_mem_claim(const track_t *t)
 {
-    uint32_t p = (uint32_t)(t - trk), e, k, n;
-    uint32_t *w;
-    if (p >= NPART)
+    uint32_t p, e, n;
+    if (!trk_contains(t))
         return;
+    p = trk_idx(t);
     e = eng_idx(t->engine);
     n = ENGINES[e]->mem;
     if (!n || eng_mem_owner[p] == e + 1u)
         return;
-    w = (uint32_t *)ENG_MEM(p);
-    for (k = 0; k < (n + 3u) / 4u; k++)
-        w[k] = 0;
+    memset(ENG_MEM(p), 0, n);
     eng_mem_owner[p] = (uint8_t)(e + 1u);
 }
 

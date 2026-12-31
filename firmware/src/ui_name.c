@@ -30,8 +30,8 @@ enum { NK_NONE, NK_USER_SAVE, NK_USER_RENAME, NK_PROJ_SAVE, NK_PROJ_RENAME };
 #define NM_REP_MS 450u                                 /* a held arrow / DELETE repeats after this, */
 #define NM_RATE_MS 90u                                 /* .. every this */
 enum { NB_LEFT, NB_SPACE, NB_RIGHT, NB_DEL, NB_MODE, NB_NONE };
-static const char *const NM_ABC[16] = {"AB", "CD", "EF", "GH", "IJK", "LM", "NO", "PQ", "RS", "TU", "VW", "XYZ",
-                                       "123", "456", "789", "0-."};
+static const char NM_ABC[16][4] = {"AB", "CD", "EF", "GH", "IJK", "LM", "NO", "PQ", "RS", "TU", "VW", "XYZ",
+                                   "123", "456", "789", "0-."};
 static const char NM_NUM[17] = "1234567890-._/#+";
 static const char NM_SET[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._/#+";   /* KNOB 2 */
 static struct {
@@ -197,10 +197,10 @@ static void nm_do(uint32_t f)                          /* a black key's function
     }
 }
 /* PROJECT, KNOB 3: random names, adjective + noun, at most 5 + 1 + 6 characters (no trademarks, no names) */
-static const char *const NM_RA[16] = {"NEON", "GLASS", "AMBER", "SOLAR", "LUNAR", "SILK", "IRON", "PALE",
-                                      "DEEP", "WILD", "QUIET", "SLOW", "GOLD", "BLUE", "DUSTY", "HAZY"};
-static const char *const NM_RB[16] = {"DRIFT", "PULSE", "ORBIT", "RIVER", "HARBOR", "TIDE", "ECHO", "GARDEN",
-                                      "SIGNAL", "MIRROR", "CANAL", "FIELD", "COAST", "CLOUD", "BLOOM", "SAIL"};
+static const char NM_RA[16][6] = {"NEON", "GLASS", "AMBER", "SOLAR", "LUNAR", "SILK", "IRON", "PALE",
+                                  "DEEP", "WILD", "QUIET", "SLOW", "GOLD", "BLUE", "DUSTY", "HAZY"};
+static const char NM_RB[16][7] = {"DRIFT", "PULSE", "ORBIT", "RIVER", "HARBOR", "TIDE", "ECHO", "GARDEN",
+                                  "SIGNAL", "MIRROR", "CANAL", "FIELD", "COAST", "CLOUD", "BLOOM", "SAIL"};
 static void nm_random(void)                            /* a new name, never the one in the field */
 {
     char b[NM_LEN + 1u];
@@ -212,8 +212,8 @@ static void nm_random(void)                            /* a new name, never the 
         x ^= x << 5;
         nm.rnd = x;
         str_cpy(b, NM_RA[x & 15u], sizeof b);
-        str_cpy(b + str_len(b), " ", 2);
-        str_cpy(b + str_len(b), NM_RB[(x >> 4) & 15u], sizeof b - str_len(b));
+        str_cat(b, " ", sizeof b);
+        str_cat(b, NM_RB[(x >> 4) & 15u], sizeof b);
     } while (str_eq(b, nm.s));
     str_cpy(nm.s, b, sizeof nm.s);
     nm.len = nm.cur = (uint8_t)str_len(nm.s);
@@ -275,6 +275,7 @@ static void name_ok(void)
 }
 
 /* one UI frame of NAME (ui_input.c): note edges, OCT taps (bit 0 OCT-, bit 1 OCT+) */
+static void name_input(uint32_t notes, uint32_t oct) __attribute__((noinline));
 static void name_input(uint32_t notes, uint32_t oct)
 {
     uint32_t k;
@@ -347,7 +348,7 @@ static void nm_draw_field(void)
     nm_title(b);
     cv_text_on(9, 2, &AF_S, b, T_MID, T_SURF);
     fmt_int(b, nm.len);
-    str_cpy(b + str_len(b), "/12", 4);
+    str_cat(b, "/12", sizeof b);
     cv_text_r(231, 2, &AF_S, b, nm.len >= NM_LEN ? T_WARN : T_DIM, T_SURF);
     if (nm.kind <= NK_USER_RENAME)                     /* USER: the category KNOB 3 sets, left of the count */
         cv_text_r(231 - text_w(&AF_S, b) - 10, 2, &AF_S, CAT_NAME[nm.cat % CAT_N], T_THEME, T_SURF);
