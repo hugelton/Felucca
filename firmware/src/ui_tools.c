@@ -29,25 +29,12 @@ static int tl_cell(const track_t *t, uint32_t p)
 }
 
 /* the undo copy of t as it is now (ui.c load_begin, but the automation is copied and stays): one action */
-static void tl_undo_take(track_t *t)
-{
-    uint32_t i = trk_index(t);
-    undo.trk = (uint8_t)(i + 1u);
-    undo.what = UNDO_PAT;
-    undo.keep = 0;                                      /* (the next load or action takes its own copy) */
-    undo.eng = t->eng_req;
-    undo.preset = t->preset;
-    undo.user = t->user;
-    memcpy(undo.p, t->p, sizeof undo.p);
-    memcpy(undo.step, t->step, sizeof undo.step);
-    memcpy(undo.fm6, fm6_patch[i], FP_SIZE);
-    undo.fm6_slot = fm6_slot[i];
-    undo.pat = pat_sig[i];
-    undo.from = pat_from[i];
-    undo.from_h = pat_from_h[i];
-    undo.patn = pat_last[i];
-    motion_snapshot_track(t, &undo.motion_backup);
-}
+static void tl_undo_take(track_t *t) { undo_capture(t, UNDO_PAT); }
+
+static void eu_open(track_t *t) __attribute__((noinline));
+static void eu_knob(track_t *t, uint32_t k, int32_t s) __attribute__((noinline));
+static void eu_close(track_t *t, int apply) __attribute__((noinline));
+static const char *tl_do(track_t *t, uint32_t p, uint32_t l, char *b) __attribute__((noinline));
 
 /* steps 1..len of t that are not empty (a REST); after the action the ones emptied lose their locks */
 static uint64_t tl_used_of(const step_t *s, uint32_t len)
@@ -347,8 +334,14 @@ static void tl_cook_notes(track_t *t, uint32_t len, uint32_t g)
  * steps lose their locks when it is applied. The values stay for the next one (until the power goes). The track's steps
  * as it opened are its own copy (eu_from; the undo copy is the next load's, a MIDI Program Change or the editor's on
  * another track meanwhile), and it stays on the track it opened on */
-static struct { uint8_t on, hits, steps, rot, trk; } eu;
-static step_t eu_from[NSTEP] __attribute__((section(".pool")));   /* the steps as EUCLID opened (the pool: .bss is tight) */
+static struct { uint8_t on, hits, steps, rot, trk; } eu __attribute__((section(".pool")));
+/* eu_from and tl_mo never overlap in time (tools_key closes EUCLID before tl_do runs); tl_open stays separate */
+static union {
+    step_t eu_from[NSTEP];
+    motion_store_t tl_mo;
+} tl_buf __attribute__((section(".pool")));
+#define eu_from tl_buf.eu_from
+#define tl_mo tl_buf.tl_mo
 static track_t *eu_track(void) { return &trk[eu.trk % NTRK]; }
 static int eu_hit(uint32_t i)                           /* step i (0..) of the cycle repeated, turned by rot */
 {
@@ -406,14 +399,14 @@ static void eu_say(void)                               /* "EUCLID 5/16" ("+2": t
     char b[24], n[4];
     str_cpy(b, "EUCLID ", sizeof b);
     fmt_int(n, eu.hits);
-    str_cpy(b + str_len(b), n, sizeof b - str_len(b));
-    str_cpy(b + str_len(b), "/", sizeof b - str_len(b));
+    str_cat(b, n, sizeof b);
+    str_cat(b, "/", sizeof b);
     fmt_int(n, eu.steps);
-    str_cpy(b + str_len(b), n, sizeof b - str_len(b));
+    str_cat(b, n, sizeof b);
     if (eu.rot) {
-        str_cpy(b + str_len(b), " +", sizeof b - str_len(b));
+        str_cat(b, " +", sizeof b);
         fmt_int(n, eu.rot);
-        str_cpy(b + str_len(b), n, sizeof b - str_len(b));
+        str_cat(b, n, sizeof b);
     }
     ui_message(b);
 }
@@ -476,7 +469,6 @@ static void eu_close(track_t *t, int apply)
  * of the second half cleared with their automation and locks (a note tied into it ends at the new LEN). Both one undo
  * (SAVE held: the steps, LEN and the automation back). DOUBLE at 64 steps and HALF at 1 do nothing (said why); DOUBLE
  * with too few of the 128 records left for the copies: AUTOMATION FULL, nothing done */
-static motion_store_t tl_mo __attribute__((section(".pool")));   /* the track's records as they will be */
 /* tl_mo = track t's records with steps lo..hi-1 dropped, those of steps 0..cn-1 copied by `by` steps (cn 0: none);
  * 0 = they do not fit the MOTION_MAX */
 static int tl_motion_plan(track_t *t, uint32_t lo, uint32_t hi, uint32_t cn, uint32_t by)
@@ -524,12 +516,11 @@ static int tl_resize_ok(track_t *t, uint32_t p, uint32_t len)
     }
     return 1;
 }
-static uint32_t tl_double(track_t *t, uint32_t len)      /* the new LEN */
+static uint32_t tl_double(track_t *t, uint32_t len)      /* the new LEN (tl_mo already planned by tl_resize_ok) */
 {
     uint32_t nl = tl_nl(len), i;
     for (i = len; i < nl; i++)
         t->step[i] = t->step[i - len];
-    (void)tl_motion_plan(t, len, nl, nl - len, len);
     (void)motion_replace_track(t, &tl_mo);
     t->p[P_SLEN] = (int16_t)nl;
     return nl;
@@ -546,10 +537,9 @@ static uint32_t tl_half(track_t *t, uint32_t len)
 }
 
 /* ------------------------------------------------------------ actions --- */
-/* the action of place p on track t (lane l): its message; 0 = nothing done (said why) */
-static const char *tl_do(track_t *t, uint32_t p, uint32_t l)
+/* the action of place p on track t (lane l): its message (using caller buffer b[24]); 0 = nothing done (said why) */
+static const char *tl_do(track_t *t, uint32_t p, uint32_t l, char *b)
 {
-    static char b[24];
     uint32_t len = tl_len(t), i, n = 0;
     uint64_t was = tl_used(t, len);
     int drum = drum_track(t);
@@ -596,9 +586,9 @@ static const char *tl_do(track_t *t, uint32_t p, uint32_t l)
         break;
     case TL_DOUBLE:
     case TL_HALF:
-        str_cpy(b, p == TL_DOUBLE ? "DOUBLED: " : "HALVED: ", sizeof b);
+        str_cpy(b, p == TL_DOUBLE ? "DOUBLED: " : "HALVED: ", 24);
         fmt_int(b + str_len(b), (int32_t)(p == TL_DOUBLE ? tl_double(t, len) : tl_half(t, len)));
-        str_cpy(b + str_len(b), " STEPS", sizeof b - str_len(b));
+        str_cat(b, " STEPS", 24);
         return b;                                       /* (nothing emptied inside the new LEN: no unlock) */
     case TL_BEAT:                                       /* four on the floor, the backbeat, 8th hats */
         for (i = 0; i < len; i++) {
@@ -610,7 +600,7 @@ static const char *tl_do(track_t *t, uint32_t p, uint32_t l)
         msg = "BASIC BEAT";
         break;
     default:                                            /* the lane's */
-        str_cpy(b, drum_lane_name(t, l), sizeof b);
+        str_cpy(b, drum_lane_name(t, l), 24);
         if (p == TL_LCLR) {
             tl_lane_clear(t, len, l);
             msg = " CLEARED";
@@ -629,7 +619,7 @@ static const char *tl_do(track_t *t, uint32_t p, uint32_t l)
             tl_lane_rnd(t, len, l, 0);
             msg = " RANDOM";
         }
-        str_cpy(b + str_len(b), msg, sizeof b - str_len(b));
+        str_cat(b, msg, 24);
         msg = b;
         break;
     }

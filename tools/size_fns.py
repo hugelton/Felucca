@@ -22,7 +22,8 @@ SIZE_FILES = ["ui.c", "favorites.c", "menu_items.c", "icons.c", "ui_graph.c", "u
               "editor.c", "editor_preferences.c", "editor_backup.c", "editor_menu.c", "console.c",
               "../bsp/chip/usb.c", "midi_uart.c", "midi_control.c", "midi_clock.c", "seq.c", "song_chain.c", "chord.c", "motion.c",
               "panel.c", "lcd.c", "gfx.c", "../bsp/chip/ota.c", "ota_hw.c", "up_fm6.c", "slice_store.c", "params.c", "editor_fm6.c",
-              "ui_layer.c", "ui_name.c", "ui_slice.c", "ui_events.c", "main.c", "../bsp/chip/libc.c", "storage_hw.c", "engines.c", "fm4_convert.c"]
+              "ui_layer.c", "ui_name.c", "ui_slice.c", "ui_events.c", "main.c", "../bsp/chip/libc.c", "storage_hw.c", "engines.c", "fm4_convert.c",
+              "ui_tools.c", "fm6_vbank.c", "ui_fm6op.c", "midi_learn.c", "keytouch.c", "ui_help.c", "editor_palette.c", "category.c", "editor_learn.c", "master.c"]
 ISR_ROOTS = ("fm1_alnk0_irq", "fm1_timer5_irq")      # bsp/chip/fm1_isr.S: the audio ISR, the key / LED scan (+ USB poll)
 DEF = re.compile(r"^(?:static|void|int|uint\w*|int\w*|const)\b[^;=(]*?\b([A-Za-z_]\w*)\s*\(", re.M)
 IR_DEF = re.compile(r"^(define [^\n]*?@\"?([\w.]+)\"?\([^\n]*\)(?: unnamed_addr| local_unnamed_addr)?)( #\d+[^\n]*\{)$",
@@ -33,6 +34,7 @@ def definitions(text):
     """names of the functions text defines (a signature at column 0 whose ')' is followed by '{')"""
     names = []
     text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)        # comments (none hold code)
+    text = re.sub(r"__attribute__\s*\(\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\)", " ", text, flags=re.S)
     for m in DEF.finditer(text):
         i, depth = m.end() - 1, 0
         while i < len(text):
@@ -54,6 +56,8 @@ def size_names():
 
 
 IR_BODY = re.compile(r"^define [^\n]*?@\"?([\w.]+)\"?\((.*?)^\}", re.M | re.S)
+# clang emits each global initializer on one line, including callback tables and their entries.
+IR_GLOBAL = re.compile(r'^@"?([\w.]+)"? = (.+)$', re.M)
 IR_REF = re.compile(r"@\"?([\w.]+)\"?")
 
 
@@ -61,14 +65,16 @@ def isr_reach(ir):
     """the functions an interrupt can run: ISR_ROOTS and, transitively, every function their bodies call or
     name (a pointer taken there counts as called), from the unoptimised IR (before inlining: a superset)"""
     body = {m.group(1): m.group(2) for m in IR_BODY.finditer(ir)}
+    # Follow references through global initializers too (e.g. ENGINES -> ENG_* -> render).
+    nodes = {**dict(IR_GLOBAL.findall(ir)), **body}
     seen, todo = set(), [r for r in ISR_ROOTS if r in body]
     while todo:
         f = todo.pop()
         if f in seen:
             continue
         seen.add(f)
-        todo += [g for g in IR_REF.findall(body[f]) if g in body and g not in seen]
-    return seen
+        todo += [g for g in IR_REF.findall(nodes[f]) if g in nodes and g not in seen]
+    return seen.intersection(body)
 
 
 def main(src, dst):

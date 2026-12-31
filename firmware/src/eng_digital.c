@@ -7,13 +7,18 @@
  * Phase modulation wraps naturally in the 32-bit phase. */
 static const uint16_t RATIO_Q8[15] = {128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816,
                                       3072, 3584, 4096};
+static const uint32_t RATIO_LIM[15] = {
+    0x00E60000u, 0x00730000u, 0x00398000u, 0x00265555u, 0x001CC000u,
+    0x00170000u, 0x00132AAAu, 0x00106DB6u, 0x000E6000u, 0x000CC71Cu,
+    0x000B8000u, 0x000A745Du, 0x00099555u, 0x000836DBu, 0x00073000u,
+};
 
-static int32_t digital_env[NPART][NVOICE][4];
-static uint8_t digital_stage[NPART][NVOICE][4];
+static int32_t digital_env[NPART][NVOICE][4] __attribute__((section(".pool")));
+static uint8_t digital_stage[NPART][NVOICE][4] __attribute__((section(".pool")));
 
 static void digital_note_on(track_t *t, voice_t *v)
 {
-    uint32_t tr = (uint32_t)(t - trk), vi = (uint32_t)(v - t->v), op;
+    uint32_t tr = trk_idx(t), vi = voice_idx(t, v), op;
     for (op = 0; op < 4u; op++) {
         digital_env[tr][vi][op] = t->p[P_FM1_ATK + op * 5u] ? 0 : 1 << 24;
         digital_stage[tr][vi][op] = t->p[P_FM1_ATK + op * 5u] ? 1 : 2;
@@ -24,11 +29,17 @@ static void digital_note_on(track_t *t, voice_t *v)
     v->s[5] = v->s[6] = 0;       /* feedback history */
 }
 
-/* operator increment = carrier * ratio (Q8) without 32-bit overflow; kept below Nyquist */
-static inline uint32_t fm_ratio_inc(uint32_t inc, uint32_t r)
+static inline uint32_t fm_mod15(int32_t v)
 {
-    uint32_t lim = 0x73000000u / r;                      /* (inc >> 8) * r must stay < 0x73000000 */
-    return (inc >> 8) > lim ? 0x73000000u : (inc >> 8) * r;
+    uint32_t u = (uint32_t)(v < 0 ? 0 : v);
+    return u - (((u * 34953u) >> 19) * 15u);   /* exact for every nonnegative int16_t */
+}
+
+/* operator increment = carrier * ratio (Q8) without 32-bit overflow; kept below Nyquist */
+static inline uint32_t fm_ratio_inc(uint32_t inc, int32_t pval)
+{
+    uint32_t idx = fm_mod15(pval), hi = inc >> 8;
+    return hi > RATIO_LIM[idx] ? 0x73000000u : hi * RATIO_Q8[idx];
 }
 
 static inline uint32_t digital_mod(int32_t x, int32_t idx) { return (uint32_t)(x * idx) * 2065u; }
@@ -38,8 +49,8 @@ static __attribute__((noinline)) void digital_render_legacy(track_t *t, voice_t 
     const int16_t *p = t->p;
     uint32_t alg = (uint32_t)p[P_E0] & 7u, i;
     uint32_t i1 = m->inc;
-    uint32_t i2 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E1] % 15]), i3 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E2] % 15]);
-    uint32_t i4 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E3] % 15]);
+    uint32_t i2 = fm_ratio_inc(m->inc, p[P_E1]), i3 = fm_ratio_inc(m->inc, p[P_E2]);
+    uint32_t i4 = fm_ratio_inc(m->inc, p[P_E3]);
     int32_t me, idx, fb = p[P_E6], fb1, fb2;                 /* fb1, fb2: op 4 feedback history */
     uint32_t ph0, ph1, ph2, ph4;
     /* modulator envelope: decays (MODDEC) towards 25 %, per block */
@@ -132,7 +143,7 @@ static int digital_custom(const track_t *t)
 
 static void digital_op_tick(track_t *t, voice_t *v, int32_t gain[4])
 {
-    uint32_t tr = (uint32_t)(t - trk), vi = (uint32_t)(v - t->v), op;
+    uint32_t tr = trk_idx(t), vi = voice_idx(t, v), op;
     for (op = 0; op < 4u; op++) {
         const int16_t *p = &t->p[P_FM1_ATK + op * 5u];
         int32_t e = digital_env[tr][vi][op], sus = p[2] == 127 ? 1 << 24 : (int32_t)p[2] * (1 << 17);
@@ -168,8 +179,8 @@ static __attribute__((noinline)) void digital_render_custom(track_t *t, voice_t 
     digital_op_tick(t, v, gains);
     uint32_t alg = (uint32_t)p[P_E0] & 7u, i;
     uint32_t i1 = m->inc;
-    uint32_t i2 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E1] % 15]), i3 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E2] % 15]);
-    uint32_t i4 = fm_ratio_inc(m->inc, RATIO_Q8[p[P_E3] % 15]);
+    uint32_t i2 = fm_ratio_inc(m->inc, p[P_E1]), i3 = fm_ratio_inc(m->inc, p[P_E2]);
+    uint32_t i4 = fm_ratio_inc(m->inc, p[P_E3]);
     int32_t me, idx, fb = p[P_E6], fb1, fb2;                 /* fb1, fb2: op 4 feedback history */
     uint32_t ph0, ph1, ph2, ph4;
     /* modulator envelope: decays (MODDEC) towards 25 %, per block */

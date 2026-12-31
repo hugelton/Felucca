@@ -14,10 +14,11 @@
 #define KT_DBASE 185u            /* the driven reading with no pill resistance: the diode and the 595 */
 #define KT_SETTLE 250u           /* ms */
 #define KT_DEAD 164              /* 0.04 of an octave (Q12) */
-static int32_t kt_base[KT_ROWKEYS];   /* the key's rest (the driven reading - KT_DBASE, Q16) */
-static int32_t kt_s[KT_ROWKEYS];      /* the pressure, smoothed (Q15) */
-static uint32_t kt_t0[KT_ROWKEYS], kt_ms;
-static uint8_t kt_down[KT_ROWKEYS];
+static int32_t kt_base[KT_ROWKEYS] __attribute__((section(".pool")));   /* the key's rest (the driven reading - KT_DBASE, Q16) */
+static uint16_t kt_s[KT_ROWKEYS] __attribute__((section(".pool")));     /* the pressure, smoothed (Q15) */
+static uint8_t kt_age[KT_ROWKEYS] __attribute__((section(".pool")));    /* 0 up, 1..250 settling (ms + 1), 251 settled */
+static uint32_t kt_ms;
+static uint8_t kt_any;
 
 /* log2(x) in Q12, x > 0: the exponent, and log2(1 + f) ~ f + 0.343 f (1 - f) (within 0.006 of an octave) */
 static int32_t kt_lg12(uint32_t x)
@@ -38,9 +39,11 @@ static void kt_set(int on)
         return;
     for (k = 0; k < KT_ROWKEYS; k++) {
         kt_dn[k] = 0;
-        kt_down[k] = 0;
+        kt_age[k] = 0;
+        kt_s[k] = 0;
         kt_p[k] = 0;
     }
+    kt_any = 0;
     kt_seq++;
     if (on) {
         fm1_an.drive = 1;
@@ -56,20 +59,31 @@ static void kt_set(int on)
 /* the main loop, every pass: the readings on or off, and every 5 ms the pressures */
 static void kt_poll(uint32_t now)
 {
-    uint32_t k, want = trk[song.sel].p[P_ATSNS] > 0, ch = 0;
-    for (k = 0; k < KT_ROWKEYS && !want; k++)
-        want = kt_p[k] != 0;
+    uint32_t k, want = trk[song.sel].p[P_ATSNS] > 0, ch = 0, dt, notes;
+    uint8_t any = 0;
+    if (!want && kt_any)
+        for (k = 0; k < KT_ROWKEYS && !want; k++)
+            want = kt_p[k] != 0;
     kt_set((int)want);
-    if (!kt_on || now - kt_ms < 5u)
+    if (!kt_on || (dt = now - kt_ms) < 5u)
         return;
     kt_ms = now;
+    notes = fm1_in.notes;
+    if (!notes && !kt_any) {
+        /* A tap between polls can leave a driven reading from the previous press. */
+        for (k = 0; k < KT_ROWKEYS; k++)
+            kt_dn[k] = 0;
+        return;
+    }
     for (k = 0; k < KT_ROWKEYS; k++) {
-        uint32_t t = kb_trk[k] % NTRK, d;
-        int32_t s = trk[t].p[P_ATSNS], d16, lean, x, p;
-        if (!((fm1_in.notes >> k) & 1u) || !kt_dn[k] || !kb_chn[k] || !s) {
-            if (!((fm1_in.notes >> k) & 1u))
+        uint32_t t = kb_trk[k] % NTRK, d, held = (notes >> k) & 1u;
+        int32_t s = trk[t].p[P_ATSNS], d16, lean, x, sv, p;
+        if (!held || !kt_dn[k] || !kb_chn[k] || !s) {
+            if (!held)
                 kt_dn[k] = 0;
-            kt_down[k] = 0;
+            else
+                any = 1;
+            kt_age[k] = 0;
             kt_s[k] = 0;
             if (kt_p[k]) {
                 kt_p[k] = 0;
@@ -77,26 +91,32 @@ static void kt_poll(uint32_t now)
             }
             continue;
         }
+        any = 1;
         d = kt_d[k];
         d16 = (int32_t)((d > KT_DBASE + 1u ? d - KT_DBASE : 1u) << 16);
-        if (!kt_down[k]) {
-            kt_down[k] = 1;
+        if (!kt_age[k]) {
+            kt_age[k] = 1u;
             kt_base[k] = d16;
-            kt_t0[k] = now;
+        } else if (kt_age[k] <= KT_SETTLE) {
+            uint32_t age = (uint32_t)kt_age[k] + dt;
+            kt_age[k] = (uint8_t)(age > KT_SETTLE ? KT_SETTLE + 1u : age);
         }
         if (d16 > kt_base[k])
             kt_base[k] = d16;                            /* eased off: that is the rest now */
         else
-            kt_base[k] += (d16 - kt_base[k]) >> (now - kt_t0[k] < KT_SETTLE ? 2 : 10);
+            kt_base[k] += (d16 - kt_base[k]) >> (kt_age[k] <= KT_SETTLE ? 2 : 10);
         lean = kt_lg12((uint32_t)kt_base[k]) - kt_lg12((uint32_t)d16);
         x = clamp((lean - KT_DEAD) * 32768 / kt_span(s), 0, 32767);
-        kt_s[k] += ((x - kt_s[k]) * 11) >> 6;
-        p = (kt_s[k] * 127 + 16384) >> 15;
+        sv = (int32_t)kt_s[k];
+        sv += ((x - sv) * 11) >> 6;
+        kt_s[k] = (uint16_t)sv;
+        p = (sv * 127 + 16384) >> 15;
         if (p != kt_p[k]) {
             kt_p[k] = (uint8_t)p;
             ch = 1;
         }
     }
+    kt_any = any;
     if (ch)
         kt_seq++;
 }

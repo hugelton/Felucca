@@ -67,7 +67,7 @@ static void um_byte(uint32_t b)
     }
 }
 
-static void uart_midi_take(uint32_t n)
+static __attribute__((noinline)) void uart_midi_take(uint32_t n)
 {
     um.pend += n;
     if (um.pend > UM_RING) {
@@ -86,5 +86,7 @@ static void uart_midi_take(uint32_t n)
 }
 static void uart_midi_poll(void)                   /* TIMER5 ISR, same context as usb_poll */
 {
-    uart_midi_take(fm1_uart1_rx_take());
+    uint32_t n = fm1_uart1_rx_take();
+    if (n)
+        uart_midi_take(n);
 }

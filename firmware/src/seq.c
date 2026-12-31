@@ -58,7 +58,7 @@ static volatile uint8_t midi_seen;       /* 1.5.5 (#208): bit per track, a MIDI 
                                           * looked (ui_input.c midi_follow: the track's light, AUTO SELECT;
                                           * ui.c scr_input: MENU > MIDI > SCREEN WAKE +MIDI) */
 
-static uint32_t trk_index(const track_t *t) { return (uint32_t)(t - trk); }
+static inline uint32_t trk_index(const track_t *t) { return trk_idx(t); }
 
 /* MENU > MIDI > MIDI IN (G_ROUTE, up to 1.1.5 GLO > SYSTEM ROUT): the first channel (0..15) of the block of four that
  * plays tracks 1..4, -1 with SEL, -2 with TRACK (each track its own: song.mch). Stored
@@ -82,13 +82,13 @@ static int drum_track(const track_t *t) { return ENGINES[eng_idx(t->eng_req)] ==
 
 /* the 27 keys from F: black or white, and the key's place among the keys of its colour (white 0..15, black
  * 0..10). The DRUM grid: white keys are steps, black keys 1..8 lanes, 9 ACC, 10 / 11 the page */
-static int key_black(uint32_t k) { return (int)((0x54Au >> ((k + 5u) % 12u)) & 1u); }
+static int key_black(uint32_t k) { return k < 27u ? (int)((0x0252A52Au >> k) & 1u) : 0; }
 static uint32_t key_place(uint32_t k)
 {
-    uint32_t i, n = 0;
-    for (i = 0; i < k; i++)
-        n += (uint32_t)(key_black(i) == key_black(k));
-    return n;
+    static const uint8_t KEY_PLACE[27] = {
+        0, 0, 1, 1, 2, 2, 3, 4, 3, 5, 4, 6, 7, 5, 8, 6, 9, 7, 10, 11, 8, 12, 9, 13, 14, 10, 15,
+    };
+    return k < 27u ? KEY_PLACE[k] : 0u;
 }
 enum { GK_ACC = NLANE, GK_PGDN, GK_PGUP };       /* black keys 9..11 on the grid */
 /* the DRUM grid: key k's lane note (black keys 1..8), KB_SILENT for the rest. Out of line (1.5): called from the audio
@@ -116,8 +116,11 @@ static uint32_t scale_mask(const track_t *t)
 static int32_t scale_snap(const track_t *t, int32_t n)
 {
     uint32_t mask = scale_mask(t), guard = 12;
-    while (guard-- && !((mask >> (uint32_t)((n - t->p[P_ROOT] + 120) % 12)) & 1u))
+    uint32_t pc = (uint32_t)(n - t->p[P_ROOT] + 120) % 12u;
+    while (guard-- && !((mask >> pc) & 1u)) {
         n--;
+        pc = pc ? pc - 1u : 11u;
+    }
     return n;
 }
 
@@ -246,20 +249,24 @@ static __attribute__((noinline)) void midi_grid_reset(void)
     memset(&midi_click_grid, 0, sizeof midi_click_grid);
     memset(&midi_beat_grid, 0, sizeof midi_beat_grid);
 }
-static __attribute__((noinline)) uint32_t midi_grid_advance(midi_grid_t *g, uint32_t n, uint32_t div)
+static __attribute__((noinline)) uint32_t midi_grid_advance(midi_grid_t *g, uint32_t n, uint32_t div, uint32_t quarter)
 {
-    uint32_t quarter = beat_samples();
-    if (div < 6u) quarter = (quarter / DIV_DEN[div]) * DIV_DEN[div];
+    if (!n)
+        return 0;
+    if (div < 4u)
+        quarter &= ~((1u << div) - 1u);
+    else if (div < 6u)
+        quarter = (quarter / DIV_DEN[div]) * DIV_DEN[div];
     /* n <= GRID/2 and quarter <= 66150: numerator fits uint32_t. */
     uint32_t numerator = n * quarter + g->remainder;
     uint32_t samples = numerator / MIDI_CLOCK_GRID;
     g->remainder = numerator % MIDI_CLOCK_GRID;
     return samples;
 }
-static __attribute__((noinline)) uint32_t midi_seq_preview(const track_t *t, uint32_t n)
+static __attribute__((noinline)) uint32_t midi_seq_preview(const track_t *t, uint32_t n, uint32_t quarter)
 {
     midi_grid_t copy = midi_seq_grid[trk_index(t)];
-    return midi_grid_advance(&copy, n, (uint32_t)t->p[P_SDIV]);
+    return midi_grid_advance(&copy, n, (uint32_t)t->p[P_SDIV], quarter);
 }
 
 static void arp_forget(track_t *t)               /* (its notes ended otherwise: trk_all_off) */
@@ -281,7 +288,7 @@ static __attribute__((noinline)) void arp_chord_off(track_t *t, int rec)   /* th
         }
 }
 
-static __attribute__((noinline)) void arp_chord(track_t *t, const uint32_t *list, uint32_t n)
+static __attribute__((noinline)) void arp_chord(track_t *t, const uint8_t *list, uint32_t n)
 {
     uint32_t i, nt, top = 0, o = t->arp_idx % (uint32_t)(t->p[P_AOCT] > 0 ? t->p[P_AOCT] : 1);
     if (n > 4u)
@@ -319,11 +326,11 @@ static void arp_off(track_t *t)                  /* the sounding arp note(s) end
 }
 
 /* the place in the note list (len notes) the step arp_idx plays (not inlined, as arp_chord); UP+8 adds its note */
-static __attribute__((noinline)) uint32_t arp_pick(track_t *t, uint32_t *list, uint32_t len)
+static __attribute__((noinline)) uint32_t arp_pick(track_t *t, uint8_t *list, uint32_t len)
 {
     uint32_t i = t->arp_idx, m = (uint32_t)t->p[P_AMODE], cyc, k, w;
     if (m == AM_UP8 && len < 64u)                   /* UP+8: the first note again over the top */
-        list[len++] = (uint32_t)clamp((int32_t)list[0] + 12 * t->p[P_AOCT], 0, 127);
+        list[len++] = (uint8_t)clamp((int32_t)list[0] + 12 * t->p[P_AOCT], 0, 127);
     cyc = len > 1u ? 2u * len - 2u : 1u;
     k = i % cyc;
     switch (m) {
@@ -394,7 +401,7 @@ static int click_wanted(void)                  /* CLICK REC: while a track is ar
  * QNT now, the octave it was pressed in; a chord's note as far above it), the rest (MIDI IN) as they came; each once
  * (two keys may meet on one note now), a key silent now (a black key, QNT WHITE since) left out. With nothing changed
  * since the keys were pressed, exactly the list of held[] as before */
-static uint32_t arp_list(const track_t *t, uint32_t *list, uint32_t *cnt)
+static uint32_t arp_list(const track_t *t, uint8_t *list, uint32_t *cnt)
 {
     uint32_t i, j, n = 0, x, s, last = 0, len = 0, o;
     const uint8_t *hk = held_key[trk_index(t)];
@@ -411,7 +418,7 @@ static uint32_t arp_list(const track_t *t, uint32_t *list, uint32_t *cnt)
         for (j = 0; j < n && list[j] != x; j++)
             ;
         if (j == n)
-            list[n++] = x;
+            list[n++] = (uint8_t)x;
     }
     *cnt = n;
     if (!t->p[P_AORDER] && t->p[P_AMODE] != AM_ORD)   /* (ORD: as pressed, held[] keeps that order) */
@@ -419,12 +426,12 @@ static uint32_t arp_list(const track_t *t, uint32_t *list, uint32_t *cnt)
             for (j = i; j > 0 && list[j - 1] > list[j]; j--) {
                 x = list[j];
                 list[j] = list[j - 1];
-                list[j - 1] = x;
+                list[j - 1] = (uint8_t)x;
             }
     for (o = 0; o < (uint32_t)t->p[P_AOCT]; o++)
         for (i = 0; i < n && len < 64u; i++)
-            list[len++] = clamp((int32_t)list[i] + 12 * (int32_t)o, 0, 127);
-    if (n && t->p[P_AMODE] == AM_REPEAT) { list[0] = last; len = 1; } /* REPEAT: last played note, no octave traversal */
+            list[len++] = (uint8_t)clamp((int32_t)list[i] + 12 * (int32_t)o, 0, 127);
+    if (n && t->p[P_AMODE] == AM_REPEAT) { list[0] = (uint8_t)last; len = 1; } /* REPEAT: last played note, no octave traversal */
     return len;
 }
 
@@ -432,7 +439,8 @@ static uint32_t arp_list(const track_t *t, uint32_t *list, uint32_t *cnt)
  * ISR's loop over the tracks (tests/target_budget.py) */
 static __attribute__((noinline)) void arp_fire(track_t *t, uint32_t period)
 {
-    uint32_t cnt, list[64], len, j;
+    uint32_t cnt, len, j;
+    uint8_t list[64];
     if (!(len = arp_list(t, list, &cnt))) {        /* (every key silent now: QNT WHITE's black keys) */
         if (t->arp_note)
             arp_off(t);
@@ -448,7 +456,7 @@ static __attribute__((noinline)) void arp_fire(track_t *t, uint32_t period)
             arp_chord(t, list, cnt);
             return;
         }
-        t->arp_note = (uint8_t)list[j];
+        t->arp_note = list[j];
         if (rec_on(t))
             rec_note(t, t->arp_note, 100);           /* recording: what the arp plays */
         trk_note_on(t, t->arp_note, 100);
@@ -469,7 +477,7 @@ static __attribute__((noinline)) void arp_external_due(track_t *t, uint32_t peri
     }
 }
 
-static void arp_step(track_t *t, uint32_t n, uint32_t gate_n)
+static void arp_step_q(track_t *t, uint32_t n, uint32_t gate_n, uint32_t quarter)
 {
     uint32_t period;
     int32_t sw;
@@ -484,8 +492,8 @@ static void arp_step(track_t *t, uint32_t n, uint32_t gate_n)
             arp_off(t);
         return;
     }
-    period = div_samples((uint32_t)t->p[P_ARATE]);
-    sw = t->p[P_ASWING] * (int32_t)period / 250;
+    period = div_samples_q(quarter, (uint32_t)t->p[P_ARATE]);
+    sw = t->p[P_ASWING] > 0 ? (int32_t)div250_u32((uint32_t)t->p[P_ASWING] * period) : 0;
     t->arp_pos += n;
     if (t->arp_pos < period + (uint32_t)((t->arp_idx & 1u) ? sw : -sw) && t->arp_pos != 0xFFFFFFF + n)
         return;
@@ -497,6 +505,8 @@ static void arp_step(track_t *t, uint32_t n, uint32_t gate_n)
     t->arp_pos = 0;
     arp_fire(t, period);
 }
+
+static void arp_step(track_t *t, uint32_t n, uint32_t gate_n) { arp_step_q(t, n, gate_n, beat_samples()); }
 
 static void arp_tick(track_t *t, uint32_t n) { arp_step(t, n, n); }
 
@@ -808,15 +818,9 @@ static __attribute__((noinline)) void kb_lat(uint32_t k)
 }
 #endif
 
-static void keyboard_block(void)
+static __attribute__((noinline)) void keyboard_edges(uint32_t cur, uint32_t ch)
 {
-    uint32_t cur = fm1_in.notes, ch, k;
-    uint32_t lay, fx, mute;
-    ch = cur ^ kb_prev;                          /* keys also sound while entering steps */
-    if (perf_remap)
-        perf_key_remap();
-    if (!ch)
-        return;
+    uint32_t k, lay, fx, mute;
     if (kb_boot_hold) {                           /* #137: under the splash; their release is silent too */
         for (k = 0; k < 27u; k++)
             if ((ch & cur) >> k & 1u)
@@ -869,6 +873,16 @@ static void keyboard_block(void)
     kb_prev = cur;
 }
 
+static void keyboard_block(void)
+{
+    uint32_t cur = fm1_in.notes, ch = cur ^ kb_prev; /* keys also sound while entering steps */
+    if (perf_remap)
+        perf_key_remap();
+    if (!ch)
+        return;
+    keyboard_edges(cur, ch);
+}
+
 /* 1.8 AFTERTOUCH: each key's pressure (kt_p, 0..127 by its track's SENS; keytouch.c writes it from the main loop and
  * bumps kt_seq; the host builds: always 0) to its track's AT, the most of the keys playing it, and to MIDI OUT as
  * channel pressure, on a change. A track no key presses stays as MIDI IN left it. noinline: out of the audio ISR's
@@ -893,7 +907,7 @@ static __attribute__((noinline)) void kt_block(void)
 }
 
 /* -------------------------------------------------------- sequencer --- */
-static void seq_start(void)
+static __attribute__((noinline)) void seq_start(void)
 {
     uint32_t i;
     midi_grid_reset();
@@ -929,7 +943,7 @@ static void seq_release(track_t *t)
     t->slide_glide = 0;                             /* live MONO / LEG keys must not glide after it */
 }
 
-static void seq_stop(void)
+static __attribute__((noinline)) void seq_stop(void)
 {
     uint32_t i;
     song.playing = 0;
@@ -992,20 +1006,10 @@ static int seq_miss(const track_t *t, const step_t *s, uint32_t idx)
 #define SEQ_MISS (1u << 18)     /* .. it failed: nothing plays */
 static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint32_t idx, uint32_t period, uint32_t skip)
 {
-    uint32_t i, j, gate = period * (uint32_t)t->p[P_SGATE] / 128u;
-    uint32_t vel = (s->flags & SF_ACCENT) ? 127u : (s->vel ? s->vel : 96u);
-    uint32_t slide_in = t->seq_hold && t->seq_n && !(skip & SEQ_REP);
-    uint32_t len = t->p[P_SLEN] ? (uint32_t)t->p[P_SLEN] : 1u;
-    uint32_t next_tie = seq_steps(t)[(idx + 1u) % len].time == ST_TIE;
-    uint32_t hits = step_ratchet(s);
+    uint32_t i, j, gate, vel, slide_in, len, next_tie, hits;
     uint8_t nn[4 + NLANE], vv[4 + NLANE];           /* the notes it plays: its notes, then its hits */
-    uint32_t m = 0, sk = 0;
-    /* QNT SEQ: the step's notes (not the lane hits) snap to the scale as they play; never on a drum kit, the slices
-     * or another engine that maps the keys itself. SEQ+T (#218): moved by TRN first, as the keys are. seq_notes keeps
-     * the notes that sound: their note-offs match */
-    const engine_t *e = ENGINES[eng_idx(t->eng_req)];
-    uint32_t qseq = t->p[P_QUANT] >= QN_SEQ && !(e->keys && e->keys(t, 0) >= 0);
-    int32_t qtrn = qseq && t->p[P_QUANT] == QN_SEQT ? t->p[P_TRANS] : 0;
+    uint32_t m = 0, sk = 0, qseq = 0;
+    int32_t qtrn = 0;
     if (!(skip & SEQ_REP)) {
         t->rat_left = 0;
         if ((skip & SEQ_MISS) || (!(skip & SEQ_ROLLED) && seq_miss(t, s, idx))) {
@@ -1015,8 +1019,15 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
     }
     if (s->time == ST_TIE) {
         if (t->seq_n) {
+            gate = period * (uint32_t)t->p[P_SGATE] / 128u;
             t->seq_off = gate + period / 2u;
-            t->seq_hold = (s->flags & SF_SLIDE) != 0 || next_tie;   /* chains hold at any GATE / swing */
+            if (s->flags & SF_SLIDE)
+                next_tie = 1u;
+            else {
+                len = t->p[P_SLEN] ? (uint32_t)t->p[P_SLEN] : 1u;
+                next_tie = seq_step_at(t, (idx + 1u) % len)->time == ST_TIE;
+            }
+            t->seq_hold = (uint8_t)next_tie;        /* chains hold at any GATE / swing */
         }
         return;
     }
@@ -1024,10 +1035,22 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
         seq_release(t);
         return;
     }
+    gate = period * (uint32_t)t->p[P_SGATE] / 128u;
+    vel = (s->flags & SF_ACCENT) ? 127u : (s->vel ? s->vel : 96u);
+    slide_in = t->seq_hold && t->seq_n && !(skip & SEQ_REP);
+    hits = step_ratchet(s);
     if (hits > 1u) {                                /* RATCH: the gate of a part, no slide or tie out */
         gate = step_samples(t, period, idx) / hits * (uint32_t)t->p[P_SGATE] / 128u;
         if (!(skip & SEQ_REP))
             t->rat_left = (uint8_t)(hits - 1u);
+    }
+    /* QNT SEQ: the step's notes (not the lane hits) snap to the scale as they play; never on a drum kit, the slices
+     * or another engine that maps the keys itself. SEQ+T (#218): moved by TRN first, as the keys are. seq_notes keeps
+     * the notes that sound: their note-offs match */
+    if (s->n && t->p[P_QUANT] >= QN_SEQ) {
+        const engine_t *e = ENGINES[eng_idx(t->eng_req)];
+        qseq = !(e->keys && e->keys(t, 0) >= 0);
+        qtrn = qseq && t->p[P_QUANT] == QN_SEQT ? t->p[P_TRANS] : 0;
     }
     for (i = 0; i < s->n && i < 4u; i++) {
         uint32_t x = s->note[i];
@@ -1068,7 +1091,17 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
         if (!((sk >> i) & 1u))
             t->seq_notes[t->seq_n++] = nn[i];
     t->seq_off = gate;
-    t->seq_hold = hits == 1u && ((s->flags & SF_SLIDE) != 0 || next_tie);   /* next step a TIE: keep the notes to it */
+    if (hits == 1u) {
+        if (s->flags & SF_SLIDE)
+            next_tie = 1u;
+        else {
+            len = t->p[P_SLEN] ? (uint32_t)t->p[P_SLEN] : 1u;
+            next_tie = seq_step_at(t, (idx + 1u) % len)->time == ST_TIE;
+        }
+        t->seq_hold = (uint8_t)next_tie;            /* next step a TIE: keep the notes to it */
+    } else {
+        t->seq_hold = 0;
+    }
 }
 
 /* MENU > CONTROL > STEP PREVIEW (1.2, Discussion #169): the UI asks for a step of a track to sound once (aud_req: step
@@ -1098,7 +1131,7 @@ static __attribute__((noinline)) void seq_audition(void)
  * The step is read again: an edit to fewer parts (or another source in a song) ends the repeats */
 static __attribute__((noinline)) void seq_ratchet(track_t *t, uint32_t period)
 {
-    const step_t *s = &seq_steps(t)[t->seq_idx];
+    const step_t *s = seq_step_at(t, t->seq_idx);
     uint32_t hits = step_ratchet(s);
     if (t->rat_left >= hits) {
         t->rat_left = 0;
@@ -1124,7 +1157,7 @@ static int32_t seq_nudge(const track_t *t, const step_t *s)
  * and KEY (mod.c mod_time). Not inlined: once a step, off the audio ISR's loop */
 static __attribute__((noinline)) uint32_t seq_time(track_t *t, uint32_t idx, uint32_t period)
 {
-    const step_t *s = &seq_steps(t)[idx];
+    const step_t *s = seq_step_at(t, idx);
     uint32_t vel = (s->flags & SF_ACCENT) ? 127u : (s->vel ? s->vel : 96u);
     if (s->time != ST_NOTE || (!s->n && !s->hit) || step_ratchet(s) != 1u)
         return 0;
@@ -1143,7 +1176,7 @@ static const motion_store_t *chain_motion(const track_t *t)
  * already sounds left out (rskip), then its notes. On its start, or (NUDGE) at its start + its nudge */
 static __attribute__((noinline)) void seq_play(track_t *t, uint32_t idx, uint32_t period)
 {
-    const step_t *s = &seq_steps(t)[idx];
+    const step_t *s = seq_step_at(t, idx);
     const motion_store_t *m = chain_motion(t);
     uint32_t skip = SEQ_ROLLED, i, k;
     if (seq_miss(t, s, idx))
@@ -1207,14 +1240,14 @@ static __attribute__((noinline)) void seq_nd_start(track_t *t, uint32_t period, 
         ;                                           /* (it played early) */
     } else {                                        /* late by its NUDGE and (1.5.6) the matrix's TIME */
         uint32_t h = seq_time(t, t->seq_idx, period);
-        d = seq_nudge(t, &seq_steps(t)[t->seq_idx]);
+        d = seq_nudge(t, seq_step_at(t, t->seq_idx));
         if (d > 0 || h)
             t->nd_late = (uint32_t)(d > 0 ? d : 0) * period / NUDGE_DIV + h + 1u;
         else
             seq_play(t, t->seq_idx, period);
     }
     t->nd_fired = 0;
-    if ((!chain.running || nx) && (d = seq_nudge(t, &seq_steps(t)[nx])) < 0) {
+    if ((!chain.running || nx) && (d = seq_nudge(t, seq_step_at(t, nx))) < 0) {
         uint32_t at = step_samples(t, period, t->seq_idx), back = (uint32_t)-d * period / NUDGE_DIV;
         at = (at > back ? at - back : 0u) + 1u;
         t->nd_early = at < t->nd_late ? t->nd_late : at;   /* (never before this step's own late play) */
@@ -1230,11 +1263,11 @@ static __attribute__((noinline)) void seq_enter(track_t *t, uint32_t top, uint32
     rec_hold(t, t->seq_idx, len);
 }
 
-static void seq_tick(track_t *t, uint32_t n)
+static void seq_tick_q(track_t *t, uint32_t n, uint32_t quarter)
 {
     uint32_t period, len, top;
     if (song.g[G_CLOCK])
-        n = midi_grid_advance(&midi_seq_grid[trk_index(t)], n, (uint32_t)t->p[P_SDIV]);
+        n = midi_grid_advance(&midi_seq_grid[trk_index(t)], n, (uint32_t)t->p[P_SDIV], quarter);
     if (t->seq_n && !t->seq_hold) {
         if (t->seq_off <= n)
             seq_release(t);
@@ -1243,19 +1276,20 @@ static void seq_tick(track_t *t, uint32_t n)
     }
     if (!song.playing)
         return;
-    period = div_samples((uint32_t)t->p[P_SDIV]);
+    period = div_samples_q(quarter, (uint32_t)t->p[P_SDIV]);
     len = (uint32_t)t->p[P_SLEN];
     len = len ? len : 1u;
     t->seq_pos += n;
     for (;;) {
-        uint32_t cur_len = step_samples(t, period, t->seq_idx);
+        uint32_t cur_len = step_samples(t, period, t->seq_idx), nx;
         if (t->nd_late | t->nd_early)
             seq_nd_due(t, period, len, cur_len, n);
         if (t->seq_pos < cur_len && t->seq_pos != 0x7FFFFFFFu + n)
             break;
         top = t->seq_pos >= 0x7FFFFFFFu;            /* (PLAY, a SONG section: its first step) */
         t->seq_pos = top ? (chain.running ? chain.carry : 0u) : t->seq_pos - cur_len;
-        t->seq_idx = (uint16_t)((t->seq_idx + 1u) % len);
+        nx = t->seq_idx + 1u;
+        t->seq_idx = (uint16_t)(nx < len ? nx : nx == len ? 0u : nx % len);
         seq_enter(t, top, len);
         if (t->p[P_SQNT] && !t->nd_fired)
             seq_play_on(t, period);                 /* QUANTIZE ON: every step on its start, as before 1.2 */
@@ -1265,6 +1299,7 @@ static void seq_tick(track_t *t, uint32_t n)
     if (t->rat_left)
         seq_ratchet(t, period);
 }
+static void seq_tick(track_t *t, uint32_t n) { seq_tick_q(t, n, beat_samples()); }
 
 /* MIDI in: the track a channel plays (0..15): G_ROUTE CH1-4 (0) channels 1..4 their parts (5..16 never get
  * here: midi_event drops them), SEL (1) every channel the selected track; CH5-8 .. CH13-16 (2..4) as CH1-4 on
@@ -1339,10 +1374,10 @@ static __attribute__((noinline)) void cin_record(void)
     }
 }
 /* the metronome's beat: adv samples on while the transport runs (click.c sounds it in this block) */
-static void click_tick(uint32_t adv)
+static void click_tick_q(uint32_t adv, uint32_t quarter)
 {
-    if (song.g[G_CLOCK]) adv = midi_grid_advance(&midi_click_grid, adv, 2u);
-    uint32_t p = div_samples(2), beat = 0;
+    if (song.g[G_CLOCK]) adv = midi_grid_advance(&midi_click_grid, adv, 2u, quarter);
+    uint32_t p = quarter >> 2, beat = 0;
     if (clk_pos == CLK_START) {
         clk_pos = 0;
         clk_step = 0;
@@ -1359,6 +1394,7 @@ static void click_tick(uint32_t adv)
     if (beat && click_wanted())
         click_req = (uint8_t)beat;
 }
+static void click_tick(uint32_t adv) { click_tick_q(adv, beat_samples()); }
 /* the beat of the bar the click is on (0..3: 0 the accented first), -1 stopped: the count-in's, else the playing
  * transport's (clk_step, internal or external clock). It moves in the block a beat clicks in (the header's metronome,
  * ui_draw.c, swings on it; CLICK OFF it moves all the same) */
@@ -1371,10 +1407,27 @@ static int32_t click_beat_now(void)
     return clk_pos == CLK_START ? 0 : (int32_t)(clk_step >> 2);
 }
 
+static __attribute__((noinline)) void midi_overflow_recover(void)
+{
+    uint32_t i;
+    mi_r = mi_w;
+    memset(midi_sel_on, 0, sizeof midi_sel_on);
+    memset(midi_ch, 0, sizeof midi_ch);
+    memset(midi_owners, 0, sizeof midi_owners);
+    memset(mchord, 0, sizeof mchord);
+    midi_hint = 0;
+    for (i = 0; i < NTRK; i++) {
+        trk[i].rh_n = trk[i].rskip_n = 0;
+        trk[i].seq_n = trk[i].seq_hold = trk[i].slide_glide = trk[i].rat_left = 0;
+    }
+    RING_PUBLISH();
+    midi_in_overflow = 0;
+}
+
 /* everything that happens between two rendered blocks */
 static void events_block(uint32_t n)
 {
-    uint32_t i, pr, seq_n = n;
+    uint32_t i, pr, seq_n = n, quarter;
     uint32_t clock_mode = (uint32_t)song.g[G_CLOCK];
     if (midi_clock.mode != clock_mode) {
         seq_stop();
@@ -1412,19 +1465,8 @@ static void events_block(uint32_t n)
     pr = panic_req;
     panic_req = 0;
     if (midi_in_overflow) {                            /* a lost note-off must never leave a held note */
-        mi_r = mi_w;
-        memset(midi_sel_on, 0, sizeof midi_sel_on);
-        memset(midi_ch, 0, sizeof midi_ch);
-        memset(midi_owners, 0, sizeof midi_owners);
-        memset(mchord, 0, sizeof mchord);
-        midi_hint = 0;
-        for (i = 0; i < NTRK; i++) {
-            trk[i].rh_n = trk[i].rskip_n = 0;
-            trk[i].seq_n = trk[i].seq_hold = trk[i].slide_glide = trk[i].rat_left = 0;
-        }
+        midi_overflow_recover();
         pr |= (1u << NTRK) - 1u;
-        RING_PUBLISH();
-        midi_in_overflow = 0;
     }
     for (i = 0; i < NTRK; i++) {
         track_t *t = &trk[i];
@@ -1478,23 +1520,24 @@ static void events_block(uint32_t n)
                 seq_n = midi_clock_advance(fm1_ms);
         }
     }
+    quarter = beat_samples();
     if (aud_req)
         seq_audition();                               /* (STEP PREVIEW: a step sounds, stopped) */
-    chain_tick(clock_mode && chain.running ? midi_seq_preview(&trk[chain.clk], seq_n) : seq_n);
+    chain_tick_q(clock_mode && chain.running ? midi_seq_preview(&trk[chain.clk], seq_n, quarter) : seq_n, quarter);
     for (i = 0; i < NTRK; i++)
-        seq_tick(&trk[i], seq_n);
+        seq_tick_q(&trk[i], seq_n, quarter);
     if (cin_flush)
         cin_record();
     if (song.playing)
-        click_tick(seq_n);
+        click_tick_q(seq_n, quarter);
     for (i = 0; i < NPART; i++) {
-        uint32_t arp_n = clock_mode ? midi_grid_advance(&midi_arp_grid[i], seq_n, (uint32_t)trk[i].p[P_ARATE]) : n;
-        arp_step(&trk[i], arp_n, clock_mode && song.playing ? arp_n : n);
+        uint32_t arp_n = clock_mode ? midi_grid_advance(&midi_arp_grid[i], seq_n, (uint32_t)trk[i].p[P_ARATE], quarter) : n;
+        arp_step_q(&trk[i], arp_n, clock_mode && song.playing ? arp_n : n, quarter);
     }
-    beat_pos += clock_mode ? midi_grid_advance(&midi_beat_grid, seq_n, 0u) : n; /* ARP LED beat */
-    if (beat_pos >= beat_samples()) {
-        beat_pos -= beat_samples();
-        beat_pos = beat_pos < beat_samples() ? beat_pos : 0u;
+    beat_pos += clock_mode ? midi_grid_advance(&midi_beat_grid, seq_n, 0u, quarter) : n; /* ARP LED beat */
+    if (beat_pos >= quarter) {
+        beat_pos -= quarter;
+        beat_pos = beat_pos < quarter ? beat_pos : 0u;
         beat_n = (beat_n + 1u) & 3u;
     }
     if (song.playing)

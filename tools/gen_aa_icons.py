@@ -113,7 +113,7 @@ NOT_DRAWN = ["tape"]
 
 # the 24 px set: the header battery (Fukiai's battery is a wide, short glyph: at 16 px its body was 12 x 6)
 # (up to 1.1.5 also the FX map's effect cells; 1.2's map names the 16 keys' effects instead, ui_layer.c layer_fx)
-HUGE_DEFAULT = ["x_bat0", "x_bat1", "x_bat3", "x_bat4", "x_bat_chg", "x_usb"]   # (+ the USB-C plug: as flat)
+HUGE_DEFAULT = ["x_bat0", "x_bat1", "x_bat3", "x_bat4", "x_bat_chg"]
 
 # the 16 px set: header, footer, dialogs and menu rows (everything else only exists at 12 px)
 # (1.0.5: the MENU rows lost their icons, the tabs carry them)
@@ -121,7 +121,7 @@ BIG_DEFAULT = ["x_play", "x_stop", "x_rec", "x_rec_o", "x_usb", "x_star",
                "x_cog", "x_warn", "x_speaker", "x_info", "x_eye", "midi",
                "wave", "algorithm", "phase", "bits", "sample", "mouth", "trio", "drawbar", "slice", "grain",
                "phys", "drum", "noise", "mod", "tempo",
-               "x_song", "x_motion", "x_motion_del", "x_doctor", "x_knob", "rate", "x_bat0", "x_bat1", "x_bat3", "x_bat4", "x_bat_chg",
+               "x_song", "x_motion", "x_motion_del", "x_doctor", "x_knob", "rate",
                "x_nofile"]
 
 
@@ -252,15 +252,19 @@ def main():
            "#pragma once", "#include <stdint.h>", "enum {"]
     out += [f"    {a.prefix}{n.upper()}," for n in names]
     out += [f"    {a.prefix}COUNT", "};", ""]
-    cells = {}
+    cells, idx_map = {}, {}
     for s in sizes:
         subset = ([n for n in names if (n in legacy and n not in NOT_DRAWN) or n in SMALL_EXTRA] if s == min(sizes) else
                   [n for n in names if n in HUGE_DEFAULT] if s == 24 else [n for n in names if n in big])
-        cells[s] = []
+        cells[s], seen, idx_map[s] = [], {}, [0xFF] * len(names)
         for n in subset:
             b, ink = ar.raster_icon(font if glyph_of[n] in mended else a.font, s, cps[glyph_of[n]], a.gamma)
             assert ink, f"{n} is empty at {s}px"
-            cells[s].append((n, [v for i in range(s * s) for v in (b[i >> 1] >> (0 if i & 1 else 4) & 15,)], b))
+            key = bytes(b)
+            if key not in seen:
+                seen[key] = len(cells[s])
+                cells[s].append((n, [v for i in range(s * s) for v in (b[i >> 1] >> (0 if i & 1 else 4) & 15,)], b))
+            idx_map[s][names.index(n)] = seen[key]
     # one Huffman code for every cell of every size (one decoding table in RAM: gfx.c hc_lut)
     hc, packed = huff_pack([v for s in sizes for _, v, _ in cells[s]])
     packed = iter(packed)
@@ -268,16 +272,15 @@ def main():
     out.append(ar.c_array("AI_HC", "uint8_t", hc, 24))
     cost = {}
     for s in sizes:
-        data, offs, idx, inks = bytearray(), [], [0xFF] * len(names), []
+        data, offs, idx, inks = bytearray(), [], idx_map[s], []
         for n, v, b in cells[s]:
             p = next(packed)
             assert huff_unpack(hc, p, s * s) == v
-            idx[names.index(n)] = len(offs)
             offs.append(len(data))
             data += p
             inks.append(ink_box(b, s))
         data += bytes(2)                               # gfx.c cv_alpha_hc reads up to 2 bytes ahead
-        assert len(data) < 65536
+        assert len(offs) < 0xFF and len(data) < 65536
         out.append(f"#define AI{s}_N {len(offs)}")
         out.append(ar.c_array(f"AI{s}_DATA", "uint8_t", list(data), 24, "0x{:02x}"))
         out.append(ar.c_array(f"AI{s}_OFF", "uint16_t", offs, 16))

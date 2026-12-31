@@ -167,7 +167,7 @@ static void adp_envelope(adp_chv_t *v, uint32_t fire)     /* SPC_DSP::run_envelo
         v->env = (int16_t)env;
 }
 
-static void adp_decode(adp_chv_t *v, int32_t header, int32_t byte)   /* SPC_DSP::decode_brr */
+static __attribute__((noinline)) void adp_decode(adp_chv_t *v, int32_t header, int32_t byte)   /* SPC_DSP::decode_brr */
 {
     int32_t nyb = byte * 0x100 + v->ram[v->brr_addr + v->brr_offset + 1u];
     int32_t shift = header >> 4, filter = header & 0x0C;

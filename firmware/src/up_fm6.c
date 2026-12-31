@@ -102,7 +102,6 @@ static void upf_pk_get(const uint8_t *d, uint8_t *pk)
 static void upf_pk_put(const uint8_t *pk, uint8_t *d)
 {
     uint32_t i, acc = 0, n = 0, o = 0;
-    memset(d, 0, UPF_PK);
     for (i = 0; i < FM6_PACKED; i++) {
         acc |= (uint32_t)(pk[i] & 127u) << n;
         n += 7u;

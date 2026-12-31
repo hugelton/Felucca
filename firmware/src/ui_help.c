@@ -10,50 +10,44 @@
  * what they are. Every hint fits its row with every word (tests/ui_test.c test_help: no word dropped). The setting and
  * the timer: ui.c help_on, help_start (PREF_HELP, ui.help_t) */
 
-static const char H_EDIT[] = "[K1-4]SOUND[EDIT]HOLD: ENGINES";
-static const char H_LANES[] = "[K1-4]LANE LEVELS[EDIT]HOLD: MUTES";
-static const char H_FMOP[] = "[K1]OPERATOR[SAVE]HOLD: UNDO";
-static const struct { const char *title, *hint; } HELP_PAGE[] = {
-    {"ENV", "[K1-4]A D S R[ENV]ENV DEST"},
-    {"ENV DEST", "[K1-4]ENV AMOUNTS[ENV]ENV"},
-    {"LFO", "[K1-4]SHAPE[LFO]HOLD: MOMENTARY"},
-    {"LFO 2", "[K1]SYNC TO BPM[LFO]LFO DEST"},
-    {"LFO DEST", "[K1-4]LFO AMOUNTS[LFO]MOD"},
-    {"MOD", "[K1]SLOT[K2]SOURCE[K3]DEST"},
-    {"FX", "[K1-4]SENDS[FX]HOLD: PERFORM"},
-    {"SLICER", "[K1]ON[K2]PATTERN[FX]INSERT"},
-    {"INSERT", "[K1]TYPE[FX]DRY / WET"},
-    {"INSERT 2", "[K1]DRY / WET[FX]DLY"},
-    {"DLY", "[K1-4]ALL TRACKS[FX]REVERB"},
-    {"REVERB", "[K1]ROOM SPRING HALL[FX]CHORUS"},
-    {"CHORUS", "[K1-4]ALL TRACKS[FX]FX"},
-    {"SCL", "[K2]SCALE[K3]QUANTIZE[SCL]CHORDS"},
-    {"CHORD", "[K1]CHORD[KEYS]ONE FINGER[SCL]SCL"},
-    {"EDIT 1", H_EDIT},
-    {"EDIT 2", H_EDIT},
-    {"FILTER", "[K1]LP BP HP[K2]CUTOFF[EDIT]VOICE"},
-    {"LANES", H_LANES},
-    {"LANES 2", H_LANES},
-    {"SLICES", "[K1]SLICE[K2]MOVE[OCT+]SPLIT, JOIN"},
-    {"OPERATOR", H_FMOP},
-    {"OP ENV", H_FMOP},
-    {"OPERATOR 2", H_FMOP},
-    {"VOICE", "[K1]POLY, MONO[K2]GLIDE"},
-    {"VOICE 2", "[K2]DETUNE[K3]PAN[K4]MUTE"},
-    {"VOICE 3", "[K1]SPREAD[K2]AFTERTOUCH F3-C5"},
-    {"SONG", "[K1]SECTION[KEYS]A-D[PLAY]SONG"},
-    {"USER", "[K1]SLOT[OCT+]SAVE[SAVE]PRESETS"},
-    {"PRESETS", "[K2]ENGINE[K3]FAV[K4]LIST"},
-    {"PHRASES", "[K1]PHRASE[OCT+]LOAD[SAVE]PROJECT"},
-    {"PROJECT", "[K2]ERASE[K3]LOAD[K4]SAVE"},   /* (1.5.5, #199: ERASE; 1.8: LOAD) */
-    {"TOOLS", "[K1]CLEAR[K2]INIT, CLEAN[OCT+]DO"},   /* (1.5.5, #190: KNOB 2 on, CLEAN INIT) */
-    {"ARP", "[K1]MODE[KEYS]CHORD[ARP]ARP 2"},
-    {"ARP 2", "[K3]HOLD[K4]ORDER[ARP]ARP"},   /* (1.8: as its card) */
-    {"STEP", "[REC]WRITE[K1]STEP[SEQ]DETAIL"},   /* (1.5.1: SEQ to DETAIL; 1.8: the keys write once armed) */
-    {"DETAIL", "[PRESETS]STEP[K1]CHANCE, 1:4, FILL"},   /* (1.5.5: the conditions past 100 %) */
-    {"AUTOMATION", "[K1]ROW[OCT+]DO[EDIT]DELETE"},
-    {"MIXER", "[K4]MUTE[ALGO]TRACK[HOME]CLOCK"},
-    {"CLOCK", "[SELECT]TEMPO[GLO]HOLD: TAP"},
+static const char *const HELP_HINT[HH_COUNT] = {
+    [HH_NONE] = 0,
+    [HH_ENV] = "[K1-4]A D S R[ENV]ENV DEST",
+    [HH_ENV_DEST] = "[K1-4]ENV AMOUNTS[ENV]ENV",
+    [HH_LFO] = "[K1-4]SHAPE[LFO]HOLD: MOMENTARY",
+    [HH_LFO2] = "[K1]SYNC TO BPM[LFO]LFO DEST",
+    [HH_LFO_DEST] = "[K1-4]LFO AMOUNTS[LFO]MOD",
+    [HH_MOD] = "[K1]SLOT[K2]SOURCE[K3]DEST",
+    [HH_FX] = "[K1-4]SENDS[FX]HOLD: PERFORM",
+    [HH_SLICER] = "[K1]ON[K2]PATTERN[FX]INSERT",
+    [HH_INSERT] = "[K1]TYPE[FX]DRY / WET",
+    [HH_INSERT2] = "[K1]DRY / WET[FX]DLY",
+    [HH_DLY] = "[K1-4]ALL TRACKS[FX]REVERB",
+    [HH_REVERB] = "[K1]ROOM SPRING HALL[FX]CHORUS",
+    [HH_CHORUS] = "[K1-4]ALL TRACKS[FX]FX",
+    [HH_SCL] = "[K2]SCALE[K3]QUANTIZE[SCL]CHORDS",
+    [HH_CHORD] = "[K1]CHORD[KEYS]ONE FINGER[SCL]SCL",
+    [HH_EDIT] = "[K1-4]SOUND[EDIT]HOLD: ENGINES",
+    [HH_FILTER] = "[K1]LP BP HP[K2]CUTOFF[EDIT]VOICE",
+    [HH_LANES] = "[K1-4]LANE LEVELS[EDIT]HOLD: MUTES",
+    [HH_SLICES] = "[K1]SLICE[K2]MOVE[OCT+]SPLIT, JOIN",
+    [HH_FMOP] = "[K1]OPERATOR[SAVE]HOLD: UNDO",
+    [HH_VOICE] = "[K1]POLY, MONO[K2]GLIDE",
+    [HH_VOICE2] = "[K2]DETUNE[K3]PAN[K4]MUTE",
+    [HH_VOICE3] = "[K1]SPREAD[K2]AFTERTOUCH F3-C5",
+    [HH_SONG] = "[K1]SECTION[KEYS]A-D[PLAY]SONG",
+    [HH_USER] = "[K1]SLOT[OCT+]SAVE[SAVE]PRESETS",
+    [HH_PRESETS] = "[K2]ENGINE[K3]FAV[K4]LIST",
+    [HH_PHRASES] = "[K1]PHRASE[OCT+]LOAD[SAVE]PROJECT",
+    [HH_PROJECT] = "[K2]ERASE[K3]LOAD[K4]SAVE",      /* (1.5.5, #199: ERASE; 1.8: LOAD) */
+    [HH_TOOLS] = "[K1]CLEAR[K2]INIT, CLEAN[OCT+]DO",   /* (1.5.5, #190: KNOB 2 on, CLEAN INIT) */
+    [HH_ARP] = "[K1]MODE[KEYS]CHORD[ARP]ARP 2",
+    [HH_ARP2] = "[K3]HOLD[K4]ORDER[ARP]ARP",           /* (1.8: as its card) */
+    [HH_STEP] = "[REC]WRITE[K1]STEP[SEQ]DETAIL",       /* (1.5.1: SEQ to DETAIL; 1.8: the keys write once armed) */
+    [HH_DETAIL] = "[PRESETS]STEP[K1]CHANCE, 1:4, FILL",   /* (1.5.5: the conditions past 100 %) */
+    [HH_AUTO] = "[K1]ROW[OCT+]DO[EDIT]DELETE",
+    [HH_MIXER] = "[K4]MUTE[ALGO]TRACK[HOME]CLOCK",
+    [HH_CLOCK] = "[SELECT]TEMPO[GLO]HOLD: TAP",
 };
 #define H_HOME "[PRESETS]SOUND[HOME]HOLD: MENU"
 #define H_LEVELS "[K1-4]T1-T4 LEVEL[HOME]MIXER"
@@ -68,19 +62,15 @@ static const char H_EUCLID[] = "[K1]HITS[K2]STEPS[K3]ROTATE";   /* SEQ TOOLS' EU
 /* the hint of the page shown, 0 = none */
 static const char *help_page(void)
 {
-    uint32_t i;
-    const char *t;
+    const page_t *pg;
     if (ui.home)
         return home_levels() ? H_LEVELS : H_HOME;
     if (grid_on() && !detail_on())
         return H_GRID;
-    t = cur_page()->title;
-    if (sel_mode() != SEL_BPM && str_eq(t, "CLOCK"))   /* (1.5.5: SELECT steps the pages; 1.5.6: or plays) */
+    pg = cur_page();
+    if (sel_mode() != SEL_BPM && pg->help == HH_CLOCK)   /* (1.5.5: SELECT steps the pages; 1.5.6: or plays) */
         return "[K1]TEMPO[GLO]HOLD: TAP";
-    for (i = 0; i < NELEM(HELP_PAGE); i++)
-        if (str_eq(HELP_PAGE[i].title, t))
-            return HELP_PAGE[i].hint;
-    return 0;
+    return pg->help < HH_COUNT ? HELP_HINT[pg->help] : 0;
 }
 /* "[K1]SLOT[OCT+]SAVE" -> kh[] (at most 3), their words in b (bn bytes); the number of hints */
 static uint32_t help_parse(const char *s, khint_t *kh, char *b, uint32_t bn)

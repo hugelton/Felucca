@@ -51,7 +51,11 @@ typedef struct {
     uint8_t model;               /* PM_* the state belongs to */
     union {
         px_modal_t m;            /* MODAL, MEMB */
-        px_string_t s;
+        px_string_t s;           /* STRNG */
+        struct {
+            px_string_t s;
+            int32_t sline[PX_SLINE];
+        } sd;                    /* STRNG dispersion line, overlapping SYMP's sympathetic state */
         px_symp_t y;
     } u;
 } phys_slot_t;
@@ -95,32 +99,34 @@ static void phys_legacy(int16_t *e)
 static phys_slot_t *phys_slot_of(track_t *t, voice_t *v)
 {
     uint32_t i;
-    if (t < &trk[0] || t >= &trk[NPART])
+    if (!trk_contains(t) || !voice_contains(t, v, PHYS_POLY))
         return 0;
-    i = (uint32_t)(v - t->v);
-    return i < PHYS_POLY ? (phys_slot_t *)ENG_MEM(t - trk) + i : 0;
+    i = voice_idx(t, v);
+    return (phys_slot_t *)ENG_MEM(trk_idx(t)) + i;
 }
 
 /* a clean state for model md */
 #if FELUCCA_CPU2
 _Static_assert(NTRK == 4, "phys_nz: a seed per part");
 static int32_t phys_nz[NTRK] = {0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667};   /* phys_render's reset seeds */
-#define PHYS_RSEED(t) noise32(&phys_nz[(uint32_t)((t) - trk) % NTRK])   /* the part's own (not rng(), shared) */
+#define PHYS_RSEED(t) noise32(&phys_nz[trk_idx(t)])     /* the part's own (not rng(), shared) */
 #else
 #define PHYS_RSEED(t) rng()                             /* (one core: as up to 1.6) */
 #endif
 static void phys_reset(phys_slot_t *S, uint32_t md, uint32_t seed)
 {
-    uint32_t i, *w = (uint32_t *)&S->u;
-    for (i = 0; i < sizeof S->u / 4u; i++)
-        w[i] = 0;
+    memset(&S->u, 0, sizeof S->u);
     S->model = (uint8_t)md;
     seed |= 1u;
     switch (md) {
     case PM_STRING:
-    case PM_SYMP:                                        /* (the main string is the union's px_string_t) */
-        S->u.s.rng = seed;
-        S->u.s.src = 1u << 30;
+        S->u.sd.s.sline = S->u.sd.sline;
+        S->u.sd.s.rng = seed;
+        S->u.sd.s.src = 1u << 30;
+        break;
+    case PM_SYMP:
+        S->u.y.s.rng = seed;
+        S->u.y.s.src = 1u << 30;
         break;
     default:
         S->u.m.rng = seed;
@@ -141,8 +147,11 @@ static void phys_note_on(track_t *t, voice_t *v)
     case PM_MEMB:
         S->u.m.trig = 1;                                 /* a retrigger strikes the ringing body again */
         break;
-    default:                                             /* STRNG, SYMP */
-        S->u.s.trig = 1;
+    case PM_STRING:
+        S->u.sd.s.trig = 1;
+        break;
+    case PM_SYMP:
+        S->u.y.s.trig = 1;
         break;
     }
 }
@@ -191,9 +200,9 @@ static void phys_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     }
     case PM_STRING: {
         px_string_blk_t B;
-        px_string_block(&B, &S->u.s, f0, strc, brit, damp, acc, bow, pos * 516);   /* 0..1/2 period */
-        px_string_excite(&B, &S->u.s, ax, n);
-        px_string_run(&B, &S->u.s, ax, y, n);
+        px_string_block(&B, &S->u.sd.s, f0, strc, brit, damp, acc, bow, pos * 516);   /* 0..1/2 period */
+        px_string_excite(&B, &S->u.sd.s, ax, n);
+        px_string_run(&B, &S->u.sd.s, ax, y, n);
         break;
     }
     default: {                                           /* SYMP */

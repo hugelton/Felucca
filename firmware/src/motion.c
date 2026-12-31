@@ -8,11 +8,17 @@
  * turn a knob) sets its value at its step only when the step plays (its chance passed) and the next step puts back
  * what would sound without it: the latest automation event of the pass up to that step, else the sound's own value
  * (motion_unlock). A lock lasts the whole step, its RATCH parts too; swing only moves the step's start. */
-static motion_store_t motion;
-static int16_t motion_base[NTRK][P_COUNT];
+static motion_store_t motion __attribute__((section(".pool")));
+static int8_t motion_base[NTRK][P_COUNT] __attribute__((section(".pool")));
 static uint32_t motion_active[NTRK][(P_COUNT + 31u) / 32u];
 static uint32_t motion_locked[NTRK][(P_COUNT + 31u) / 32u];   /* the ids a lock holds now (put back at the next step) */
 static uint8_t motion_base_valid, motion_full;
+static void motion_base_copy(uint32_t k, const int16_t *p)
+{
+    uint32_t i;
+    for (i = 0; i < P_COUNT; i++)
+        motion_base[k][i] = (int8_t)p[i];
+}
 static uint32_t motion_guard(void)
 {
 #if defined(FM1_IRQ_TARGET)
@@ -31,17 +37,16 @@ static void motion_unguard(uint32_t f)
     (void)f;
 #endif
 }
+/* Sound only: transport, routing, voice allocation and discrete engine changes never become automation. FX sends and
+ * continuous mix are safe: P_LEVEL..P_LD_AMP, P_DIST..P_REV, P_GLIDE, P_PAN, P_DETUNE, P_FM1_ATK..P_FM4_LEVEL,
+ * P_LN0..P_LN7, P_SPRD, P_ITYPE..P_IMIX, P_E0..P_E7 */
+static const uint32_t MOTION_PARAM_MASK[4] = {
+    0x0001FFFFu, 0xE00010DEu, 0x87F9FFFFu, 0x0003FC1Fu,
+};
+_Static_assert(P_COUNT == 114 && P_E0 == 106, "update MOTION_PARAM_MASK when P_* changes");
 static int motion_param(uint32_t id)
 {
-    /* Sound only: transport, routing, voice allocation and discrete engine
-     * changes never become automation. FX sends and continuous mix are safe. */
-    return id < P_COUNT && (id <= P_REL || (id >= P_ED_FLT && id <= P_LD_AMP) ||
-        (id >= P_DIST && id <= P_REV) || id == P_GLIDE || id == P_PAN ||
-        id == P_DETUNE || (id >= P_FM1_ATK && id <= P_FM4_LEVEL) || (id >= P_LN0 && id <= P_LN7) ||
-        id == P_SPRD || (id >= P_ITYPE && id <= P_IMIX) || id >= P_E0);   /* (not the chord keys, nor 1.2's LFO SYNC TRIG
-                                        * POL and QUANTIZE, nor 1.5's filter TYPE and ENV SYNC: settings; the DRUM lane
-                                        * levels, SPREAD (#148: continuous, as PAN), 1.5's INSERT (TYPE too: a lock
-                                        * switches it for a step, fx.c track_insert fades over), E0..E7) */
+    return id < P_COUNT && ((MOTION_PARAM_MASK[id >> 5] >> (id & 31u)) & 1u);
 }
 static int motion_valid(const motion_store_t *m)
 {
@@ -112,18 +117,24 @@ static int16_t motion_base_value(const track_t *t, uint32_t id)
 }
 static void motion_restore(track_t *t)
 {
-    uint32_t k = trk_index(t), id, f = motion_guard();
-    for (id = 0; id < P_COUNT; id++)
-        if ((motion_active[k][id / 32u] >> (id % 32u)) & 1u) t->p[id] = motion_base[k][id];
-    memset(motion_active[k], 0, sizeof motion_active[k]);
-    memset(motion_locked[k], 0, sizeof motion_locked[k]);
+    uint32_t k = trk_index(t), w, f = motion_guard();
+    for (w = 0; w < (P_COUNT + 31u) / 32u; w++) {
+        uint32_t bits = motion_active[k][w];
+        if (bits) {
+            for (uint32_t id = w * 32u; bits && id < P_COUNT; id++, bits >>= 1)
+                if (bits & 1u)
+                    t->p[id] = motion_base[k][id];
+            motion_active[k][w] = 0;
+        }
+        motion_locked[k][w] = 0;
+    }
     motion_unguard(f);
 }
 static void motion_rebase(track_t *t)
 {
     uint32_t k = trk_index(t), f = motion_guard();
     motion_restore(t);
-    memcpy(motion_base[k], t->p, sizeof t->p);
+    motion_base_copy(k, t->p);
     motion_base_valid = (uint8_t)((motion_base_valid & ~(1u << k)) | (song.playing ? 1u << k : 0u));
     motion_unguard(f);
 }
@@ -132,7 +143,7 @@ static void motion_begin(void)
     uint32_t k;
     for (k = 0; k < NTRK; k++) {
         motion_restore(&trk[k]);
-        memcpy(motion_base[k], trk[k].p, sizeof trk[k].p);
+        motion_base_copy(k, trk[k].p);
     }
     motion_base_valid = (1u << NTRK) - 1u;
 }
@@ -224,7 +235,7 @@ static int motion_capture(track_t *t, uint32_t id, int16_t value)
         /* A live edit becomes a new base, even when an earlier motion value is
          * currently sounding. Subsequent recorded events can still override it. */
         f = motion_guard();
-        if ((motion_base_valid >> k) & 1u) motion_base[k][id] = value;
+        if ((motion_base_valid >> k) & 1u) motion_base[k][id] = (int8_t)value;
         motion_unguard(f);
         return 0;
     }
@@ -244,47 +255,59 @@ static int motion_capture(track_t *t, uint32_t id, int16_t value)
  * own value */
 static __attribute__((noinline)) void motion_unlock(track_t *t, uint32_t step, const motion_store_t *m)
 {
-    uint32_t k = trk_index(t), id, i;
-    for (id = 0; id < P_COUNT; id++) {
-        int32_t best = -1;
-        int16_t v;
-        if (!((motion_locked[k][id / 32u] >> (id % 32u)) & 1u))
+    uint32_t k = trk_index(t), w, i, eng = eng_idx(t->eng_req);
+    for (w = 0; w < (P_COUNT + 31u) / 32u; w++) {
+        uint32_t bits = motion_locked[k][w];
+        if (!bits)
             continue;
-        v = motion_base[k][id];
-        for (i = 0; i < m->count; i++) {
-            const motion_event_t *e = &m->event[i];
-            int32_t s = (int32_t)(e->place & 63u);
-            if ((e->place >> 6) != k || e->param != id || s > (int32_t)step || s <= best)
-                continue;                               /* (e->param == id: automation only, no MOTION_LOCK) */
-            best = s;
-            v = (int16_t)param_fit(param_desc_of(eng_idx(t->eng_req), id), e->value);
+        motion_locked[k][w] = 0;
+        for (uint32_t id = w * 32u; bits && id < P_COUNT; id++, bits >>= 1) {
+            int32_t best = -1;
+            int16_t v;
+            if (!(bits & 1u))
+                continue;
+            v = motion_base[k][id];
+            for (i = 0; i < m->count; i++) {
+                const motion_event_t *e = &m->event[i];
+                int32_t s = (int32_t)(e->place & 63u);
+                if ((e->place >> 6) != k || e->param != id || s > (int32_t)step || s <= best)
+                    continue;                               /* (e->param == id: automation only, no MOTION_LOCK) */
+                best = s;
+                v = (int16_t)param_fit(param_desc_of(eng, id), e->value);
+            }
+            t->p[id] = v;
         }
-        t->p[id] = v;
     }
-    memset(motion_locked[k], 0, sizeof motion_locked[k]);
 }
 /* step `step` of track t starts (seq.c seq_tick); play: it plays (its chance passed): its locks apply */
 static __attribute__((noinline)) void motion_step(track_t *t, uint32_t step, const motion_store_t *m, uint32_t play)
 {
-    uint32_t k = trk_index(t), i, w, any = 0;
+    uint32_t k = trk_index(t), i, place, eng;
     if (!((m->on >> k) & 1u)) return;
+    place = (k << 6) | step;
+    eng = eng_idx(t->eng_req);
     if (!((motion_base_valid >> k) & 1u)) {
-        memcpy(motion_base[k], t->p, sizeof t->p);
+        motion_base_copy(k, t->p);
         motion_base_valid |= (uint8_t)(1u << k);
     }
-    for (w = 0; w < (P_COUNT + 31u) / 32u; w++)
-        any |= motion_locked[k][w];
-    if (!step) motion_restore(t);
-    else if (any) motion_unlock(t, step, m);
+    if (!step) {
+        motion_restore(t);
+    } else {
+        uint32_t w, any = 0;
+        for (w = 0; w < (P_COUNT + 31u) / 32u; w++)
+            any |= motion_locked[k][w];
+        if (any)
+            motion_unlock(t, step, m);
+    }
     for (i = 0; i < m->count; i++) {
         const motion_event_t *e = &m->event[i];
-        uint32_t id = MOTION_ID(e);
-        if (e->place != (k << 6 | step) || ((e->param & MOTION_LOCK) && !play)) continue;
-        const param_desc_t *d = param_desc_of(eng_idx(t->eng_req), id);
-        t->p[id] = (int16_t)param_fit(d, e->value);
-        motion_active[k][id / 32u] |= 1u << (id % 32u);
+        uint32_t id;
+        if (e->place != place || ((e->param & MOTION_LOCK) && !play)) continue;
+        id = MOTION_ID(e);
+        t->p[id] = (int16_t)param_fit(param_desc_of(eng, id), e->value);
+        motion_active[k][id >> 5] |= 1u << (id & 31u);
         if (e->param & MOTION_LOCK)
-            motion_locked[k][id / 32u] |= 1u << (id % 32u);
+            motion_locked[k][id >> 5] |= 1u << (id & 31u);
     }
 }
 static void motion_snapshot_track(track_t *t, motion_store_t *out)

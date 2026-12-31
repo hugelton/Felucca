@@ -7,14 +7,14 @@
  * share it (last controller wins). Drum hits ignore bend and sustain. CC1 keeps the existing matrix routing. */
 typedef struct {
     int16_t bend;                           /* signed 14-bit value, zero = centre */
-    uint8_t wheel, pedal, targets;
+    uint8_t pedal, targets;
     uint8_t owned[NTRK];                    /* held/pedal notes per track, at most 128 per channel */
     uint8_t ready, semis, cents;
     uint8_t rpn_msb, rpn_lsb;
 } midi_channel_t;
 static midi_channel_t midi_ch[16];
 /* Low bits: track + 1. High bit: key released, held by its channel's pedal. */
-static uint8_t midi_sel_on[16][128];
+static uint8_t midi_sel_on[16][128] __attribute__((section(".pool")));
 #define midi_notes midi_sel_on
 static uint16_t midi_owners[NTRK];           /* avoids rescanning all 2048 entries for CC123 */
 #define MIDI_PEDAL_NOTE 0x80u
@@ -54,9 +54,11 @@ static void midi_expression_channel(uint32_t ch)
 /* a MIDI note of track t sounds note: one played as itself, or a tone of one played as a chord (chord.c) */
 static int midi_note_held(const track_t *t, uint32_t note)
 {
-    uint32_t ch, id = trk_index(t) + 1u;
+    uint32_t ch, k = trk_idx(t), id = k + 1u;
+    if (!midi_owners[k])
+        return 0;
     for (ch = 0; ch < 16u; ch++)
-        if ((midi_notes[ch][note] & 0x7Fu) == id && !mchord_of(ch, note, id))
+        if (midi_ch[ch].owned[k] && (midi_notes[ch][note] & 0x7Fu) == id && !mchord_of(ch, note, id))
             return 1;
     return mchord_held(id, note);
 }
@@ -267,7 +269,7 @@ static int ml_free_cc(uint32_t cc)          /* (CC1 6 38 64 98..101 120..127: mi
 /* 1: cc is learned (set here) or taken by MIDI LEARN waiting for one */
 static int __attribute__((noinline)) midi_learned(uint32_t cc, uint32_t value)
 {
-    uint32_t i, e, id, hit = 0;
+    uint32_t i, e, id;
     if (!ml_tab || !ml_free_cc(cc))
         return 0;
     if (ml_arm) {
@@ -280,10 +282,10 @@ static int __attribute__((noinline)) midi_learned(uint32_t cc, uint32_t value)
         if ((e >> 9) && (e & 127u) == cc) {
             if ((id = ml_id(e >> 9)) < P_COUNT)
                 midi_cc_set(&trk[(e >> 7) & 3u], id, value);
-            hit = 1;
+            return 1;
         }
     }
-    return hit;
+    return 0;
 }
 
 static void __attribute__((noinline)) midi_cc_map(track_t *t, uint32_t cc, uint32_t value)
@@ -292,8 +294,10 @@ static void __attribute__((noinline)) midi_cc_map(track_t *t, uint32_t cc, uint3
     if (midi_learned(cc, value))                /* (a learned CC is the user's: not the map's) */
         return;
     for (i = 0; i < NELEM(MIDI_CC_MAP); i++)
-        if (MIDI_CC_MAP[i][0] == cc)
+        if (MIDI_CC_MAP[i][0] == cc) {
             id = MIDI_CC_MAP[i][1];
+            break;
+        }
     if (id >= MCC_CUT) {
         if (id == 0xFFFFu)
             return;
@@ -311,7 +315,6 @@ static void midi_control(uint32_t ch, uint32_t cc, uint32_t value)
     uint32_t i, mask;
     switch (cc) {
     case 1:
-        c->wheel = (uint8_t)value;
         break;
     case 120:                                      /* All Sound Off: ignores the pedal */
         mask = midi_targets(ch);
@@ -333,7 +336,6 @@ static void midi_control(uint32_t ch, uint32_t cc, uint32_t value)
         break;
     case 121:                                      /* Reset All Controllers, keep bend sensitivity */
         c->bend = 0;
-        c->wheel = 0;
         c->rpn_msb = c->rpn_lsb = 127;
         midi_expression_channel(ch);
         midi_pedal_up(ch);
@@ -380,7 +382,7 @@ static void __attribute__((noinline)) midi_route_block(void)
         for (note = 0; note < 128u; note++)
             if (midi_notes[ch][note])
                 midi_release(ch, note);
-        c->pedal = c->wheel = 0;
+        c->pedal = 0;
         c->bend = 0;
         c->rpn_msb = c->rpn_lsb = 127;
     }

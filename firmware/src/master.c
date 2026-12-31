@@ -14,7 +14,7 @@ static void master_poll(void)
 #endif
     if (a >= 0) {
         master_knob += (a * 16 - master_knob) / 8;
-        song.master_q12 = master_of_pot((uint32_t)(master_knob / 16));
+        song.master_q12 = master_of_pot((uint32_t)master_knob >> 4);
     }
 }
 /* power-on (main.c), before audio_init: the knob as it stands, no glide */

@@ -81,7 +81,7 @@ static inline uint32_t px_rand(uint32_t *s)              /* xorshift32 */
 }
 
 /* sin(2 pi ph), ph a turn in Q32; Q30 (odd polynomial of the quarter wave, error ~4e-6) */
-static int32_t px_sin(uint32_t ph)
+static __attribute__((noinline)) int32_t px_sin(uint32_t ph)
 {
     uint32_t q = ph >> 30, r = ph & 0x3FFFFFFFu;
     int32_t t, t2, p;
@@ -99,7 +99,7 @@ static int32_t px_sin(uint32_t ph)
 }
 
 /* 2^x, x Q16 (-16 <= x < 15); Q16 */
-static uint32_t px_exp2(int32_t x)
+static __attribute__((noinline)) uint32_t px_exp2(int32_t x)
 {
     int32_t i = x >> 16;
     int64_t f = (int64_t)(x & 0xFFFF) << 14, p = 16377;   /* Q30 */
@@ -138,7 +138,7 @@ static int32_t px_atan(int32_t x)
     return px_m(x, p, 30);
 }
 
-static uint32_t px_isqrt64(uint64_t v)                    /* floor(sqrt(v)) */
+static __attribute__((noinline)) uint32_t px_isqrt64(uint64_t v)                    /* floor(sqrt(v)) */
 {
     uint64_t r = 0, b = (uint64_t)1 << 62;
     while (b > v)
@@ -159,7 +159,7 @@ static uint32_t px_isqrt64(uint64_t v)                    /* floor(sqrt(v)) */
 typedef struct { int32_t g, rpg, gh; } px_svf_t;         /* Q28, Q28, Q30 */
 
 /* f: cycles / sample Q32 (< 0.5), q: Q8 (> 0) */
-static void px_svf_coef(px_svf_t *c, uint32_t f, uint32_t q8)
+static __attribute__((noinline)) void px_svf_coef(px_svf_t *c, uint32_t f, uint32_t q8)
 {
     int32_t g = px_fasttan(f);
     uint32_t r = (uint32_t)((((uint64_t)1 << 36) + q8 - 1u) / q8);       /* 1 / q, rounded up */
@@ -245,6 +245,20 @@ static int32_t px_stiff(int32_t s)
     return 98304 - (px_sin(((uint32_t)s << 15) + 0x40000000u) >> 15);   /* 1.5 - cos(pi s) / 2 */
 }
 
+/* Dust exciter coefficients shared by MODAL and STRING (sh: 0 modal, 1 string) */
+static __attribute__((noinline)) void px_dust_coef(uint32_t *thr, uint32_t *inv, int32_t *gain, int32_t *dc,
+                                                   int32_t brightness, int32_t d, int32_t accent, int32_t bow, int sh)
+{
+    int32_t dn = px_m(brightness, brightness, 16), df;
+    dn = px_m(dn, dn, 16);
+    df = 3 + px_m(dn, 65533, 16);
+    *thr = (uint32_t)df * 19661u;                         /* 0.3 df, Q32 */
+    *inv = (uint32_t)(((uint64_t)1 << 47) / *thr);
+    *gain = px_m(px_m(px_m((262144 - 3 * df) << sh, accent, 16), bow, 16),
+                 (int32_t)px_exp2(-px_m(d, 217579, 16)), 16);
+    *dc = (int32_t)(((uint64_t)*thr * (uint32_t)*gain) >> 29);
+}
+
 /* ModalVoice::Process, the exciter's per-block part (MODAL and MEMB): its low-pass, the strike or,
  * bowed, Dust. f0c: the note (cycles Q32, <= 0.25); b, d: brightness and damping with the accent */
 static __attribute__((noinline)) void px_modal_exciter(px_modal_blk_t *B, px_modal_t *M, uint32_t f0c, int32_t brightness,
@@ -261,13 +275,7 @@ static __attribute__((noinline)) void px_modal_exciter(px_modal_blk_t *B, px_mod
     B->strike = 0;
     B->dust_thr = 0;
     if (bow) {                                           /* Dust: density 0.3 (5e-5 + (1 - 5e-5) b^4) */
-        int32_t dn = px_m(brightness, brightness, 16), df;
-        dn = px_m(dn, dn, 16);
-        df = 3 + px_m(dn, 65533, 16);
-        B->dust_thr = (uint32_t)df * 19661u;             /* 0.3 df, Q32 */
-        B->dust_inv = (uint32_t)(((uint64_t)1 << 47) / B->dust_thr);
-        B->dust_gain = px_m(px_m(px_m(262144 - 3 * df, accent, 16), bow, 16), (int32_t)px_exp2(-px_m(d, 217579, 16)), 16);
-        B->dust_dc = (int32_t)(((uint64_t)B->dust_thr * (uint32_t)B->dust_gain) >> 29);
+        px_dust_coef(&B->dust_thr, &B->dust_inv, &B->dust_gain, &B->dust_dc, brightness, d, accent, bow, 0);
     } else if (M->trig) {                                /* the strike: amplitude 2^(2 cut^2) / cut */
         int32_t amp = px_m(7864 + px_m(5243, accent, 16), 65536 - (d >> 1), 16);   /* (0.12 + 0.08 a)(1 - d / 2) */
         uint32_t c2 = (uint32_t)(((uint64_t)cut * cut) >> 32);
@@ -399,26 +407,28 @@ static __attribute__((noinline)) void px_memb_block(px_modal_blk_t *B, px_modal_
 
 /* n (<= 32) samples: out[i] = the resonator (Q20), aux[i] = the exciter (Q20). The exciter first (skipped
  * once a strike has rung out), then the modes */
-static void px_modal_run(const px_modal_blk_t *B, px_modal_t *M, int32_t *out, int32_t *aux, uint32_t n)
+static void px_modal_run(const px_modal_blk_t * restrict B, px_modal_t * restrict M, int32_t * restrict out,
+                         int32_t * restrict aux, uint32_t n)
 {
-    uint32_t i, k, nm = B->n;
-    int32_t x[32];
+    uint32_t i, k, nm = B->n, dthr = B->dust_thr;
+    int32_t x[32], strike = B->strike;
     if (n > 32u)
         n = 32u;
     for (i = 0; i < n; i++)                              /* (no else below: a cold block after the function, */
         aux[i] = x[i] = 0;                               /* jumping back, reads as a loop to the budget) */
-    if (B->dust_thr || B->strike || M->e1 || M->e2) {
+    if (dthr || strike || M->e1 || M->e2) {
         int32_t e1 = M->e1, e2 = M->e2, t, bp, big = 0;
-        uint32_t rs = M->rng;
+        int32_t ddc = dthr ? B->dust_dc : 0, dgain = dthr ? B->dust_gain : 0;
+        uint32_t rs = M->rng, dinv = dthr ? B->dust_inv : 0;
         const px_svf_t ex = B->ex;
         for (i = 0; i < n; i++) {                        /* ResonatorSvf<1>, low-pass */
             int64_t in = 0;
-            if (B->dust_thr) {                           /* Dust */
+            if (dthr) {                                  /* Dust */
                 uint32_t u = px_rand(&rs);
-                if (u < B->dust_thr)
-                    in = (int64_t)(((((uint64_t)u * B->dust_inv) >> 32) * (uint32_t)B->dust_gain) >> 7);   /* Q24 */
-            } else if (!i && B->strike) {
-                in = (int64_t)B->strike << 8;
+                if (u < dthr)
+                    in = (int64_t)(((((uint64_t)u * dinv) >> 32) * (uint32_t)dgain) >> 7);   /* Q24 */
+            } else if (!i && strike) {
+                in = (int64_t)strike << 8;
             }
             t = (int32_t)((ex.gh * (in - px_m(ex.rpg, e1, 28) - e2)) >> 30);
             bp = e1 + t;
@@ -426,11 +436,11 @@ static void px_modal_run(const px_modal_blk_t *B, px_modal_t *M, int32_t *out, i
             t = px_m(ex.g, bp, 28);
             bp = e2 + t;                                 /* lp */
             e2 = bp + t;
-            aux[i] = (bp >> 4) - (B->dust_thr ? B->dust_dc : 0);
+            aux[i] = (bp >> 4) - ddc;
             x[i] = bp >> 2;                              /* the modes run in Q22 */
             big |= (bp + 256) >> 9;                      /* |lp| >= 256 (Q24) somewhere in the block */
         }
-        if (!big && !B->dust_thr && e1 > -256 && e1 < 256 && e2 > -256 && e2 < 256)
+        if (!big && !dthr && e1 > -256 && e1 < 256 && e2 > -256 && e2 < 256)
             e1 = e2 = 0;                                 /* rung out (-96 dB) */
         M->e1 = px_clamp(e1, -(1 << 30), 1 << 30);
         M->e2 = px_clamp(e2, -(1 << 30), 1 << 30);
@@ -455,9 +465,8 @@ static void px_modal_run(const px_modal_blk_t *B, px_modal_t *M, int32_t *out, i
 
 /* ------------------------------------------------------------ String --- */
 typedef struct {
+    int32_t *sline;                                      /* dispersion all-pass line (STRNG only; NULL on SYMP) */
     int32_t line[PX_LINE];                               /* DelayLine<1024> (here 512), Q20 */
-    int32_t sline[PX_SLINE];                             /* the dispersion all-pass line */
-    uint32_t wp, swp;
     int32_t disp, bridge;                                /* dispersion noise, curved bridge (Q20) */
     int32_t dc_x, dc_y, dc_e;                            /* DcBlock (+ its rounding error) */
     int32_t lp;                                          /* OnePole damping filter */
@@ -469,7 +478,8 @@ typedef struct {
     uint32_t bk, bn, bd;                                 /* burst: sample, length (a period), comb delay */
     uint32_t nz_a, nz_b;                                 /* burst noise, and the same noise bd samples later */
     uint32_t rng;
-    uint8_t trig;
+    uint16_t wp;
+    uint8_t swp, trig;
 } px_string_t;
 
 typedef struct {                                         /* per block */
@@ -499,9 +509,10 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
     int32_t b = brightness + px_m(accent >> 2, 65536 - brightness, 16);
     int32_t d = damping + px_m(accent >> 2, 65536 - damping, 16);
     int32_t nl, dcut, sp, sc, x;
-    uint32_t f = f0 > 0x40000000u ? 0x40000000u : f0, delay, df, ratio;
+    uint32_t f = f0 > 0x40000000u ? 0x40000000u : f0, per, delay, df, ratio, ed;
     if (f < 65536u)                                      /* 0.67 Hz */
         f = 65536u;
+    per = px_period(f);
     /* StringVoice::SetStructure: the non-linearity, < 0 curved bridge, > 0 dispersion */
     nl = structure < 15729 ? (int32_t)(((int64_t)(structure - 15729) * 273024) >> 16)
          : structure > 17039 ? (int32_t)(((int64_t)(structure - 17039) * 88562) >> 16) : 0;
@@ -512,7 +523,6 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
         uint64_t c = ((uint64_t)f * 4u * px_exp2(oct)) >> 16;
         px_csvf_coef(&S->exc, c > 2143260078u ? 2143260078u : (uint32_t)c, bow ? 65536 : 32768, 32768);
         if (S->trig) {                                   /* a burst one period long */
-            uint32_t per = px_period(f);
             S->bk = 0;
             S->bn = per >> 16;
             S->bd = (uint32_t)(((uint64_t)per * (uint32_t)pos) >> 33);   /* pos / 2 of a period */
@@ -521,20 +531,13 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
         }
     }
     B->dust_thr = 0;
-    if (bow) {
-        int32_t dn = px_m(brightness, brightness, 16), dfx;
-        dn = px_m(dn, dn, 16);
-        dfx = 3 + px_m(dn, 65533, 16);
-        B->dust_thr = (uint32_t)dfx * 19661u;
-        B->dust_inv = (uint32_t)(((uint64_t)1 << 47) / B->dust_thr);
-        B->dust_gain = px_m(px_m(px_m(524288 - 6 * dfx, accent, 16), bow, 16), (int32_t)px_exp2(-px_m(d, 217579, 16)), 16);
-        B->dust_dc = (int32_t)(((uint64_t)B->dust_thr * (uint32_t)B->dust_gain) >> 29);
-    }
+    if (bow)
+        px_dust_coef(&B->dust_thr, &B->dust_inv, &B->dust_gain, &B->dust_dc, brightness, d, accent, bow, 1);
     /* String::ProcessInternal; with nl < 0 it runs with |nl| (CURVED_BRIDGE) */
     B->curved = nl < 0;
     if (nl < 0)
         nl = -nl;
-    delay = px_period(f);
+    delay = per;
     if (delay > (uint32_t)(PX_LINE - 4) << 16)
         delay = (uint32_t)(PX_LINE - 4) << 16;
     if (delay < 4u << 16)
@@ -547,8 +550,9 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
     dcut = 786432 + px_m(px_m(d, d, 16), 3932160, 16) + b * 24;   /* 12 + 60 d^2 + 24 b semitones, Q16 */
     if (dcut > 84 << 16)
         dcut = 84 << 16;
+    ed = px_exp2(dcut / 12);
     {
-        uint64_t x64 = ((uint64_t)f * px_exp2(dcut / 12)) >> 16;
+        uint64_t x64 = ((uint64_t)f * ed) >> 16;
         df = x64 > 2143260078u ? 2143260078u : (uint32_t)x64;
     }
     if (d >= 62259) {                                    /* crossfade to infinite decay */
@@ -556,6 +560,7 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
         b += px_m(ti, 65536 - b, 16);
         df += (uint32_t)(((uint64_t)(2147054347u - df) * (uint32_t)ti) >> 16);
         dcut += px_m(ti, (128 << 16) - dcut, 16);
+        ed = px_exp2(dcut / 12);
     }
     if (B->src_ratio < 1 << 30) {                        /* resampled: the filter runs once per string step */
         uint64_t x64 = ((uint64_t)df << 30) / (uint32_t)B->src_ratio;
@@ -568,7 +573,7 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
         B->G = (int32_t)(((int64_t)s << 30) / (s + c));
     }
     /* damping compensation 1 - 2 atan(1 / ratio) / 2 pi, ratio = 2^(dcut / 12) >= 2 */
-    x = (int32_t)(((uint64_t)1 << 46) / px_exp2(dcut / 12));   /* 1 / ratio, Q30 */
+    x = (int32_t)(((uint64_t)1 << 46) / ed);             /* 1 / ratio, Q30 */
     B->comp = (1 << 30) - px_m(px_atan(x), 341782638, 30);    /* * 1 / pi */
     sp = px_m(px_m(nl, 131072 - nl, 16), 14746, 16);     /* nl (2 - nl) 0.225, Q16 */
     sc = (int32_t)(((uint64_t)delay * 238) >> 16);       /* 160 / sr * delay, Q16 */
@@ -596,16 +601,17 @@ static inline int32_t px_hermite(const int32_t *l, uint32_t wp, uint32_t delay) 
 }
 
 /* the exciter of n samples into aux (Q20): Dust, or the burst through the Svf low-pass */
-static void px_string_excite(const px_string_blk_t *B, px_string_t *S, int32_t *aux, uint32_t n)
+static void px_string_excite(const px_string_blk_t * restrict B, px_string_t * restrict S, int32_t * restrict aux, uint32_t n)
 {
-    uint32_t i, bk = S->bk, bend = S->bn + S->bd;
+    uint32_t i, bk = S->bk, bend = S->bn + S->bd, dthr = B->dust_thr, dinv = dthr ? B->dust_inv : 0;
+    int32_t ddc = dthr ? B->dust_dc : 0, dgain = dthr ? B->dust_gain : 0;
     px_csvf_st_t ex = S->ex;
     for (i = 0; i < n; i++) {
         int32_t in = 0, x = 0;
-        if (B->dust_thr) {
+        if (dthr) {
             uint32_t u = px_rand(&S->rng);
-            if (u < B->dust_thr)
-                x = (int32_t)(((((uint64_t)u * B->dust_inv) >> 32) * (uint32_t)B->dust_gain) >> 11);   /* Q20 */
+            if (u < dthr)
+                x = (int32_t)(((((uint64_t)u * dinv) >> 32) * (uint32_t)dgain) >> 11);   /* Q20 */
         } else if (bk < bend) {                          /* rand in -1..1; with a pluck position, the */
             if (bk < S->bn)                              /* half of it minus its half pos / 2 periods */
                 x = (int32_t)(px_rand(&S->nz_a) >> (S->bd ? 12 : 11)) - (S->bd ? 1 << 19 : 1 << 20);   /* later */
@@ -624,15 +630,20 @@ static void px_string_excite(const px_string_blk_t *B, px_string_t *S, int32_t *
             if (!x && ex.low > -16 && ex.low < 16 && ex.band > -16 && ex.band < 16)
                 ex.low = ex.band = 0;                    /* rung out */
         }
-        aux[i] = in - (B->dust_thr ? B->dust_dc : 0);   /* (the string has its own DC blocker) */
+        aux[i] = in - ddc;                               /* (the string has its own DC blocker) */
     }
     S->bk = bk;
     S->ex = ex;
 }
 
 /* the string over n samples, excited by in[] (Q20): out[] */
-static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_t *in, int32_t *out, uint32_t n)
+static void px_string_run(const px_string_blk_t * restrict B, px_string_t * restrict S,
+                          const int32_t * restrict in, int32_t * restrict out, uint32_t n)
 {
+    const uint32_t dl0 = (uint32_t)(((uint64_t)B->delay * (uint32_t)B->comp) >> 30);
+    const uint32_t src_ratio = (uint32_t)B->src_ratio;
+    const int32_t G = B->G;
+    const uint8_t curved = B->curved;
     uint32_t i, wp = S->wp, swp = S->swp, rs = S->rng;
     uint32_t src = S->src;
     int32_t o0 = S->out0, o1 = S->out1, lp = S->lp, disp = S->disp, bridge = S->bridge;
@@ -640,19 +651,19 @@ static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_
     for (i = 0; i < n; i++) {
         ein += in[i];                                    /* resampled: the input since the last step */
         /* the string */
-        src += (uint32_t)B->src_ratio;
+        src += src_ratio;
         if (src > 1u << 30) {
-            uint32_t dl = (uint32_t)(((uint64_t)B->delay * (uint32_t)B->comp) >> 30);
+            uint32_t dl = dl0;
             int32_t s;
             src -= 1u << 30;
-            if (!B->curved) {
+            if (!curved) {
                 int32_t nz = (int32_t)(px_rand(&rs) >> 12) - (1 << 19);   /* rand - 0.5 */
                 disp += px_m(B->noise_flt, nz - disp, 30);
                 dl = (uint32_t)(((uint64_t)dl * (uint32_t)((1 << 30) + px_m(disp, B->noise_amt, 20))) >> 30);
                 {
                     uint32_t ap = (uint32_t)(((uint64_t)dl * (uint32_t)B->m_ap) >> 30);
                     uint32_t mn = (uint32_t)(((uint64_t)dl * (uint32_t)B->m_main) >> 30);
-                    if (ap >= 4u << 16 && mn >= 4u << 16) {
+                    if (ap >= 4u << 16 && mn >= 4u << 16 && S->sline) {
                         uint32_t t = wp + (mn >> 16);
                         int32_t a = S->line[t & PX_LMASK], bb = S->line[(t + 1u) & PX_LMASK], rd, w;
                         s = a + px_m(bb - a, (int32_t)(mn & 0xFFFF), 16);
@@ -666,12 +677,12 @@ static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_
                     }
                 }
             } else {
-                int32_t val, as;
                 dl = (uint32_t)(((uint64_t)dl * (uint32_t)((1 << 30) - px_m(bridge, B->curving, 20))) >> 30);
                 s = px_hermite(S->line, wp, dl);
-                as = s < 0 ? -s : s;
-                val = as - 26214;                        /* |s| - 0.025 */
-                bridge = val > 0 ? (s > 0 ? 2 * val : -3 * val) : 0;
+                {
+                    int32_t as = s < 0 ? -s : s, val = as - 26214;   /* |s| - 0.025 */
+                    bridge = val > 0 ? (s > 0 ? 2 * val : -3 * val) : 0;
+                }
             }
             s = px_clamp(s + ein, -20 * PX_ONE, 20 * PX_ONE);
             ein = 0;
@@ -684,7 +695,7 @@ static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_
                 s = y;
             }
             {   /* OnePole low-pass */
-                int32_t v = px_m(B->G, s - lp, 30);
+                int32_t v = px_m(G, s - lp, 30);
                 s = lp + v;
                 lp = s + v;
             }
@@ -695,8 +706,8 @@ static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_
         }
         out[i] = o1 + px_m(o0 - o1, (int32_t)src, 30);            /* CrossFade, linear */
     }
-    S->wp = wp;
-    S->swp = swp;
+    S->wp = (uint16_t)wp;
+    S->swp = (uint8_t)swp;
     S->rng = rs;
     S->src = src;
     S->out0 = o0;

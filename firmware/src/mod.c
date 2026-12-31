@@ -87,13 +87,8 @@ typedef struct {                 /* a part's, while mix_part renders it (one per
     uint8_t kid[NMSLOT_ALL];     /* per-block: the parameter, its stored value */
     int16_t keep[NMSLOT_ALL];
 } modw_t;
-#if FELUCCA_CPU2
-static modw_t mod_w[NTRK];
+static modw_t mod_w[C1_NP];
 #define MOD(t) (mod_w[C1_PI(t)])
-#else
-static modw_t mod;               /* (one core: the one of 1.6, the same code) */
-#define MOD(t) mod
-#endif
 #define MOD_W_CLEAR() memset(&MOD(&trk[0]), 0, C1_NP * sizeof(modw_t))   /* (the host tests: every part's) */
 
 static uint32_t mod_seed = 0x2545F491u;
@@ -145,8 +140,8 @@ static int32_t mod_gain(uint32_t s, int32_t x, int32_t a)
 }
 
 /* a per-voice destination d by source value x, amount a */
-static void mod_voice_add(uint32_t s, uint32_t d, int32_t x, int32_t a, int32_t *pit, int32_t *cut, int32_t *shp,
-                          int32_t *gain)
+static void mod_voice_add(uint32_t s, uint32_t d, int32_t x, int32_t a,
+                          int32_t *pit, int32_t *cut, int32_t *shp, int32_t *gain)
 {
     if (d == MD_PITCH)
         *pit += (x * a * 3) >> 15;
@@ -178,8 +173,8 @@ static __attribute__((noinline)) int32_t mod_depth(const track_t *t, int32_t lfo
 
 /* mod_begin's slot (s, d, a): a per-voice term into mw, or a per-block offset into off (inlined: the matrix's loop
  * as it was, AFTERTOUCH's slot after it) */
-static inline __attribute__((always_inline)) void mod_slot(track_t *t, modw_t *mw, int32_t *off, int32_t lfo,
-                                                           uint32_t s, uint32_t d, int32_t a)
+static __attribute__((noinline)) void mod_slot(track_t *t, modw_t *mw, int32_t *off, int32_t lfo,
+                                               uint32_t s, uint32_t d, int32_t a)
 {
     const int16_t *p = t->p;
     uint32_t j;
@@ -219,13 +214,20 @@ static __attribute__((noinline)) int mod_begin(track_t *t)
 {
     const int16_t *p = t->p;
     int32_t lfo, off[NMSLOT_ALL];
-    uint32_t k, j, at = p[P_ATDST] && p[P_ATAMT] && p[P_ATDST] < MD_VEL;
+    uint32_t k, j, first = NMSLOT, at = p[P_ATDST] && p[P_ATAMT] && p[P_ATDST] < MD_VEL;
+    uint32_t has_depth = at && p[P_ATDST] == MD_DEPTH, n;
     modw_t *mw = &MOD(t);
     mw->on = 0;
-    for (k = 0; k < NMSLOT; k++)                        /* (VEL and TIME: at the notes, not here) */
-        if (p[P_M1SRC + 3u * k] && p[P_M1DST + 3u * k] && p[P_M1AMT + 3u * k] && p[P_M1DST + 3u * k] < MD_VEL)
-            break;
-    if (k == NMSLOT && !at)
+    for (k = 0; k < NMSLOT; k++) {                      /* (VEL and TIME: at the notes, not here) */
+        int32_t d = p[P_M1DST + 3u * k];
+        if (p[P_M1SRC + 3u * k] && d && p[P_M1AMT + 3u * k] && d < MD_VEL) {
+            if (first == NMSLOT)
+                first = k;
+            if (d == MD_DEPTH)
+                has_depth = 1u;
+        }
+    }
+    if (first == NMSLOT && !at)
         return 0;
     lfo = mulq15(t->lfo_val, t->lfo_fade);              /* (the LFO of the block before: track_render ticks it) */
     mw->on = 1;
@@ -233,13 +235,12 @@ static __attribute__((noinline)) int mod_begin(track_t *t)
     mw->nv = mw->nk = 0;
     mw->pit = mw->cut = mw->shp = 0;
     mw->gain = 32767;
-    mw->ldep = mod_depth(t, lfo);                       /* DEPTH first: the other slots see the LFO it leaves */
+    mw->ldep = has_depth ? mod_depth(t, lfo) : 32767;   /* DEPTH first: the other slots see the LFO it leaves */
     if (mw->ldep < 32767)
         lfo = mulq15(lfo, mw->ldep);
-    for (; k < NMSLOT; k++)
-        mod_slot(t, mw, off, lfo, (uint32_t)p[P_M1SRC + 3u * k], (uint32_t)p[P_M1DST + 3u * k], p[P_M1AMT + 3u * k]);
-    if (at)                                             /* 1.8: AFTERTOUCH's */
-        mod_slot(t, mw, off, lfo, MS_AT, (uint32_t)p[P_ATDST], p[P_ATAMT]);
+    n = NMSLOT + (at ? 1u : 0u);
+    for (k = first; k < n; k++)
+        mod_slot(t, mw, off, lfo, ms_src(p, k), (uint32_t)ms_dst(p, k), ms_amt(p, k));
     for (j = 0; j < mw->nk; j++) {
         uint32_t id = mw->kid[j];
         const param_desc_t *pd = id >= P_E0 ? &ENGINES[t->engine]->edit[id - P_E0] : &TP[id];
@@ -251,10 +252,12 @@ static __attribute__((noinline)) int mod_begin(track_t *t)
 /* after the part's block (when mw->on): the stored values back */
 static __attribute__((noinline)) void mod_end(track_t *t)
 {
-    uint32_t j;
     modw_t *mw = &MOD(t);
-    for (j = 0; j < mw->nk; j++)
+    uint32_t j = mw->nk;
+    while (j) {
+        --j;
         t->p[mw->kid[j]] = mw->keep[j];
+    }
     mw->on = 0;
 }
 

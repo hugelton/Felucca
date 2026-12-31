@@ -107,24 +107,31 @@ static const char *const STYLE_N[2] = {"FLAT", "LINE"};
  * the default, bit set). A step up (a knob right,
  * OCT+) = ON on the ON / OFF rows (the switch's knob to the right; ANIM, USB SERIAL: their bit clears), else the
  * second name (STYLE LINE, USB LEVEL FIXED); a step down the other (menu_step) */
+typedef struct { uint8_t row, bb, ni; } menu_flag_e_t;   /* bb: bit index 0..23; ni: FLAG_N index */
 typedef struct { uint8_t row; uint32_t bit; const char *name[2]; } menu_flag_t;
-static const menu_flag_t MENU_FLAGS[] = {
-    {MI_LARGE, PREF_LARGE, {"OFF", "ON"}},            /* #15 / Discussion #80: ON, big knob labels and values (ui.c large_kind) */
-    {MI_ACCEL, PREF_ACCEL, {"OFF", "ON"}},            /* #52: ui_input.c accel */
-    {MI_LATCH, PREF_LATCH, {"OFF", "ON"}},
-    {MI_USB, PREF_USB_FIXED, {"MASTER", "FIXED"}},     /* fx.c fx_usb_fixed: FIXED, USB at the full level */
-    {MI_BPMLOCK, PREF_BPM_LOCK, {"OFF", "ON"}},        /* #58: ON, SELECT sets the tempo with GLO held only (ui_input.c) */
-    {MI_SERIAL, PREF_SERIAL_OFF, {"ON", "OFF"}},       /* #67: OFF, no serial console (usb_serial_apply) */
-    {MI_RESTORE, PREF_RESTORE_OFF, {"ON", "OFF"}},     /* 1.2, #130: OFF, no autosave, power-on as new (project.c) */
-    {MI_SCLLED, PREF_SCALE_LEDS, {"OFF", "ON"}},      /* 1.2, Discussion #127: ON, the keys show the scale (ui_input.c) */
-    {MI_SCOPE, PREF_SCOPE_MIX, {"OUT", "MIX"}},        /* 1.2, Discussion #165: MIX, the scope before MASTER (fx.c) */
-    {MI_PREVIEW, PREF_PREVIEW, {"OFF", "ON"}},         /* 1.2, Discussion #169: ON, the cursor's step sounds (ui_input.c) */
-    {MI_CHADD, PREF_CHORD_ADD, {"HOLD", "ADD"}},       /* 1.2, #155: ADD, keys add to the cursor step (ui_input.c) */
-    {MI_HELP, PREF_HELP, {"OFF", "ON"}},               /* 1.5, Discussion #156: ON, a hint per page / layer (ui_help.c) */
-    {MI_MFOLLOW, PREF_MIDI_FOLLOW, {"OFF", "ON"}},     /* 1.5.5, #208: ON, MIDI IN notes select their track (ui_input.c) */
-    {MI_SCRWAKE, PREF_WAKE_PANEL, {"+MIDI", "PANEL"}}, /* 1.5.5: PANEL, only the panel wakes SCREEN OFF (ui.c scr_input) */
+static const char *const FLAG_N[6 + FELUCCA_CPU2][2] = {
+    {"OFF", "ON"}, {"ON", "OFF"}, {"MASTER", "FIXED"}, {"OUT", "MIX"}, {"HOLD", "ADD"}, {"+MIDI", "PANEL"},
 #if FELUCCA_CPU2
-    {MI_CPU2, PREF_CPU2_ON, {"OFF", "ON (BETA)"}},     /* 1.6.1: ON, the second core (main.c, from the next power-on) */
+    {"OFF", "ON (BETA)"},
+#endif
+};
+static const menu_flag_e_t MENU_FLAGS[] = {
+    {MI_LARGE, 5, 0},            /* PREF_LARGE (#15 / Discussion #80) */
+    {MI_ACCEL, 2, 0},            /* PREF_ACCEL (#52: ui_input.c accel) */
+    {MI_LATCH, 0, 0},            /* PREF_LATCH */
+    {MI_USB, 3, 2},              /* PREF_USB_FIXED (fx.c fx_usb_fixed) */
+    {MI_BPMLOCK, 4, 0},          /* PREF_BPM_LOCK (#58) */
+    {MI_SERIAL, 6, 1},           /* PREF_SERIAL_OFF (#67) */
+    {MI_RESTORE, 7, 1},          /* PREF_RESTORE_OFF (1.2, #130) */
+    {MI_SCLLED, 14, 0},          /* PREF_SCALE_LEDS (1.2, Discussion #127) */
+    {MI_SCOPE, 16, 3},           /* PREF_SCOPE_MIX (1.2, Discussion #165) */
+    {MI_PREVIEW, 17, 0},         /* PREF_PREVIEW (1.2, Discussion #169) */
+    {MI_CHADD, 18, 4},           /* PREF_CHORD_ADD (1.2, #155) */
+    {MI_HELP, 19, 0},            /* PREF_HELP (1.5, Discussion #156) */
+    {MI_MFOLLOW, 15, 0},         /* PREF_MIDI_FOLLOW (1.5.5, #208) */
+    {MI_SCRWAKE, 21, 5},         /* PREF_WAKE_PANEL (1.5.5) */
+#if FELUCCA_CPU2
+    {MI_CPU2, 23, 6},            /* PREF_CPU2_ON (1.6.1) */
 #endif
 };
 /* SPEAKER EQ (settings.lowcut, fx.c fx_lowcut): an EQ on the master for the small speaker, not a speaker switch
@@ -165,13 +172,25 @@ static void usb_serial_apply(void)
     usb_cdc_switch(FELUCCA_CDC_DEFAULT && !(ui_prefs & PREF_SERIAL_OFF));   /* (a FELUCCA_CDC_DEFAULT=0 build: off) */
 #endif
 }
-static const menu_flag_t *menu_flag(uint32_t row)
+static const menu_flag_e_t *menu_flag_e(uint32_t row)
 {
     uint32_t i;
     for (i = 0; i < NELEM(MENU_FLAGS); i++)
         if (MENU_FLAGS[i].row == row)
             return &MENU_FLAGS[i];
     return 0;
+}
+static const menu_flag_t *menu_flag(uint32_t row)
+{
+    static menu_flag_t f __attribute__((section(".pool")));
+    const menu_flag_e_t *e = menu_flag_e(row);
+    if (!e)
+        return 0;
+    f.row = e->row;
+    f.bit = 1u << e->bb;
+    f.name[0] = FLAG_N[e->ni][0];
+    f.name[1] = FLAG_N[e->ni][1];
+    return &f;
 }
 
 /* MENU > LEDS's values: the stored modes in the menu's order (LEDS_MENU: OFF DIM LO DIM HI INV), then 1.5.6's INV LO and
@@ -192,10 +211,10 @@ static uint32_t menu_n(uint32_t row)
 }
 static uint32_t menu_get(uint32_t row)
 {
-    const menu_flag_t *f = menu_flag(row);
+    const menu_flag_e_t *f = menu_flag_e(row);
     uint32_t i = 0;
     if (f)
-        return ((ui_prefs | (uint32_t)ui_rec_prefs << 8 | (uint32_t)ui_prefs2 << 16) & f->bit) != 0;
+        return (((ui_prefs | (uint32_t)ui_rec_prefs << 8 | (uint32_t)ui_prefs2 << 16) >> f->bb) & 1u) != 0;
     switch (row) {
     case MI_COLOR: return palette_cur();
     case MI_STYLE: return ui_style == ST_LINE;
@@ -218,9 +237,10 @@ static uint32_t menu_get(uint32_t row)
 }
 static const char *menu_vname(uint32_t row, uint32_t v)
 {
-    const menu_flag_t *f = menu_flag(row);
+    static char b[8] __attribute__((section(".pool")));
+    const menu_flag_e_t *f = menu_flag_e(row);
     if (f)
-        return f->name[v & 1u];
+        return FLAG_N[f->ni][v & 1u];
     switch (row) {
     case MI_COLOR: return palette_name(v);
     case MI_STYLE: return STYLE_N[v & 1u];
@@ -235,15 +255,12 @@ static const char *menu_vname(uint32_t row, uint32_t v)
     case MI_SELECT: return SELECT_N[v % SEL_N];
     case MI_LEDS: return LEDS_ROW_N[v % LEDS_ROWS];
     case MI_MIDIIN: return N_ROUTE[v % NELEM(N_ROUTE)];
-    case MI_TCH1: case MI_TCH2: case MI_TCH3: case MI_TCH4: {   /* "1".."16", OMNI, OFF */
-        static char b[4];
+    case MI_TCH1: case MI_TCH2: case MI_TCH3: case MI_TCH4:    /* "1".."16", OMNI, OFF */
         if (v >= 16u)
             return v == MCH_OMNI ? "OMNI" : "OFF";
         fmt_int(b, (int32_t)v + 1);
         return b;
-    }
     case MI_TUNE: {                                    /* the cents, signed ("+12", "0", "-7"; the menu adds "ct") */
-        static char b[8];
         int32_t c = (int32_t)(v % TUNE_N) + TUNE_MIN;
         b[0] = '+';
         fmt_int(b + (c > 0), c);
@@ -259,14 +276,11 @@ static const char *menu_vname(uint32_t row, uint32_t v)
  * kept with the project (PROJECT SAVE, the autosave), not by settings_save */
 static void menu_put(uint32_t row, uint32_t v)
 {
-    const menu_flag_t *f = menu_flag(row);
+    const menu_flag_e_t *f = menu_flag_e(row);
     if (f) {
-        if (f->bit & PREF_X)
-            ui_prefs2 = (uint8_t)(v ? ui_prefs2 | f->bit >> 16 : ui_prefs2 & ~(f->bit >> 16));
-        else if (f->bit & PREF_REC)
-            ui_rec_prefs = (uint8_t)(v ? ui_rec_prefs | f->bit >> 8 : ui_rec_prefs & ~(f->bit >> 8));
-        else
-            ui_prefs = (uint8_t)(v ? ui_prefs | f->bit : ui_prefs & ~f->bit);
+        uint8_t *p = f->bb >= 16u ? &ui_prefs2 : f->bb >= 8u ? &ui_rec_prefs : &ui_prefs;
+        uint8_t m = (uint8_t)(1u << (f->bb & 7u));
+        *p = (uint8_t)(v ? *p | m : *p & ~m);
         fx_usb_fixed = (ui_prefs & PREF_USB_FIXED) != 0u;   /* (at once; every frame too: ui_input) */
         scope_mix = (ui_prefs2 & (PREF_SCOPE_MIX >> 16)) != 0u;
 #if FELUCCA_CPU2
@@ -313,14 +327,14 @@ static void menu_put(uint32_t row, uint32_t v)
  * turn goes as far as the knob went, as the old page's knob did) */
 static uint32_t menu_step(uint32_t row, int32_t s)
 {
-    const menu_flag_t *f = menu_flag(row);
+    const menu_flag_e_t *f = menu_flag_e(row);
     uint32_t v = menu_get(row), n = menu_n(row);
     if (row == MI_TUNE)
         return (uint32_t)clamp((int32_t)v + s, 0, (int32_t)n - 1);
     if (row == MI_ANIM)                                /* OFF ON IDLE, stopping at the ends */
         return ANIM_ORD[clamp((int32_t)ANIM_ORD[v % 3u] + (s > 0) - (s < 0), 0, 2)];
-    if (f && (str_eq(f->name[0], "ON") || row == MI_SCRWAKE))   /* (ANIM, USB SERIAL, RESTORE LAST: ON is their value 0;
-                                                                 * SCREEN WAKE: up is +MIDI, the more that wakes it) */
+    if (f && (f->ni == 1u || row == MI_SCRWAKE))        /* (ANIM, USB SERIAL, RESTORE LAST: ON is their value 0;
+                                                         * SCREEN WAKE: up is +MIDI, the more that wakes it) */
         s = -s;
     if (s > 0)
         return v + 1u < n ? v + 1u : row == MI_COLOR ? 0u : v;

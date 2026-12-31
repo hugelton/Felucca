@@ -123,7 +123,7 @@ static const struct { uint8_t alg, op[4], share[4]; } FM4_ALG[8] = {
     {31, {1, 2, 3, 6}, {4, 4, 4, 4}},
 };
 
-static int32_t fm4_abs(int32_t x) { return x < 0 ? -x : x; }
+static inline int32_t fm4_abs(int32_t x) { return x < 0 ? -x : x; }
 
 /* 256 x log2(x), x > 0 (the mantissa: f + 0.346 f (1 - f), within 0.01 octave) */
 static int32_t fm4_lg(uint32_t x)
@@ -141,7 +141,7 @@ static int32_t fm4_lg(uint32_t x)
 static int32_t fm4_ms(uint32_t q15) { return q15 ? fm4_lg(q15) - 15 * 256 : FM4_MUTE; }
 
 /* DIGITAL time value v (0..127) in samples */
-static int32_t fm4_samples(int32_t v) { return (int32_t)(TIME_MS_X10[v & 127] * 441u / 100u); }
+static int32_t fm4_samples(int32_t v) { return (int32_t)(time_ms_x10((uint32_t)(v & 127)) * 441u / 100u); }
 
 /* the FM6 rate (0..99) of a stage that takes `per` samples per 6 dB (msfa: (4 + q % 4) << (7 + q / 4) a block,
  * q = rate x 41 / 64): the nearest in log */
@@ -164,33 +164,33 @@ static uint32_t fm4_fall(int32_t t, int32_t drop)
         return drop == FM4_MUTE ? fm4_rate(t * 100 / 664) : 99u;
     return fm4_rate(t * 111 / drop);                   /* (exponential: most of the way at t / 2.3) */
 }
-/* the EG level (0..99) `ms` microsteps below level 99 (msfa: (scaleout(L) >> 1) << 6) */
-static uint32_t fm4_level(int32_t ms)
+/* the EG level (eg = 1: (scaleout(L) >> 1) << 6) or output level (eg = 0: scaleout(OL) << 5) `ms` microsteps
+ * below level 99 */
+static __attribute__((noinline)) uint32_t fm4_lvl(int32_t ms, int eg)
 {
     uint32_t l, best = 0;
-    int32_t bd = 0x7FFFFFFF;
+    int32_t bd = 0x7FFFFFFF, target = (eg ? 4032 : 4064) + ms;
     if (ms <= FM4_MUTE)
         return 0;
     for (l = 0; l < 100u; l++) {
-        int32_t d = fm4_abs(((fm6_scaleout((int32_t)l) >> 1) << 6) - (4032 + ms));
+        int32_t s = fm6_scaleout((int32_t)l);
+        int32_t d = fm4_abs(((eg ? s >> 1 << 1 : s) << 5) - target);
         if (d < bd)
             bd = d, best = l;
     }
     return best;
 }
-/* the output level (0..99) `ms` microsteps below level 99 (msfa: scaleout(OL) << 5) */
-static uint32_t fm4_outlevel(int32_t ms)
+static inline uint32_t fm4_level(int32_t ms) { return fm4_lvl(ms, 1); }
+static inline uint32_t fm4_outlevel(int32_t ms) { return fm4_lvl(ms, 0); }
+
+static void fm4_op_defaults(int16_t *p)
 {
-    uint32_t l, best = 0;
-    int32_t bd = 0x7FFFFFFF;
-    if (ms <= FM4_MUTE)
-        return 0;
-    for (l = 0; l < 100u; l++) {
-        int32_t d = fm4_abs((fm6_scaleout((int32_t)l) << 5) - (4064 + ms));
-        if (d < bd)
-            bd = d, best = l;
+    uint32_t k;
+    for (k = 0; k < 4u; k++) {
+        int16_t *e = &p[P_FM1_ATK + k * 5u];
+        e[0] = e[1] = e[3] = 0;
+        e[2] = e[4] = 127;
     }
-    return best;
 }
 
 /* the DIGITAL factory preset nearest to these EDIT values (ALG first) */
@@ -260,13 +260,6 @@ static uint32_t fm4_convert(int16_t *p, uint8_t *v)
             if (!flat)
                 tr = t_orel ? ((tr >> 5) * (t_orel >> 5) / ((tr >> 5) + (t_orel >> 5) + 1)) << 5 : 0;
             ms_s = fm4_ms(s);
-            o[FP_R1] = (uint8_t)fm4_rate(ta * 100 / 146);
-            o[FP_L1] = 99;
-            o[FP_L1 + 1] = o[FP_L1 + 2] = (uint8_t)fm4_level(ms_s);
-            o[FP_R1 + 1] = (uint8_t)fm4_fall(td, ms_s == FM4_MUTE ? FM4_MUTE : -ms_s);
-            o[FP_R1 + 2] = 99;
-            o[FP_R1 + 3] = (uint8_t)fm4_rate(tr * 100 / 664);
-            o[FP_L1 + 3] = 0;
             if (k == 3u && p[P_E6] && o[FP_OL]) {      /* op 4 a carrier (ALG 8): feedback on its output (sustain) */
                 int32_t need = fm4_ms((uint32_t)p[P_E6] * 258u * lvl >> 15) + 256;
                 int32_t out = (fm6_scaleout(o[FP_OL]) << 5) - 4064 + (ms_s == FM4_MUTE ? -2048 : ms_s);
@@ -306,18 +299,19 @@ static uint32_t fm4_convert(int16_t *p, uint8_t *v)
                 ta = fm4_samples(e[0]);
             td = ms_s < 0 ? (isus < ipk ? t_mod : 0) : 0;
             td = td > t_odec ? td : t_odec;
-            o[FP_R1] = (uint8_t)fm4_rate(ta * 100 / 146);
-            o[FP_L1] = 99;
-            o[FP_L1 + 1] = o[FP_L1 + 2] = (uint8_t)fm4_level(ms_s);
-            o[FP_R1 + 1] = (uint8_t)fm4_fall(td, ms_s == FM4_MUTE ? FM4_MUTE : -ms_s);
-            o[FP_R1 + 2] = 99;
-            if (flat) {                                /* the index keeps falling after the key */
-                o[FP_R1 + 3] = o[FP_R1 + 1];
-                o[FP_L1 + 3] = o[FP_L1 + 2];
-            } else {
-                o[FP_R1 + 3] = (uint8_t)(t_orel ? fm4_rate(t_orel * 100 / 664) : 99u);
-                o[FP_L1 + 3] = 0;
-            }
+            tr = t_orel;
+        }
+        o[FP_R1] = (uint8_t)fm4_rate(ta * 100 / 146);
+        o[FP_L1] = 99;
+        o[FP_L1 + 1] = o[FP_L1 + 2] = (uint8_t)fm4_level(ms_s);
+        o[FP_R1 + 1] = (uint8_t)fm4_fall(td, ms_s == FM4_MUTE ? FM4_MUTE : -ms_s);
+        o[FP_R1 + 2] = 99;
+        if (!((car >> slot) & 1u) && flat) {           /* modulator: the index keeps falling after the key */
+            o[FP_R1 + 3] = o[FP_R1 + 1];
+            o[FP_L1 + 3] = o[FP_L1 + 2];
+        } else {
+            o[FP_R1 + 3] = (uint8_t)(((car >> slot) & 1u) || tr ? fm4_rate(tr * 100 / 664) : 99u);
+            o[FP_L1 + 3] = 0;
         }
     }
     fb += 8 * 256 + 128;                               /* FM6 feedback: deviation = output x 2^(FB - 8) */
@@ -352,8 +346,7 @@ static uint32_t fm4_convert(int16_t *p, uint8_t *v)
     for (k = 0; k < 7u; k++)                           /* FM6's macros: the patch as it is */
         p[P_E0 + k] = 0;
     p[P_E7] = FM4_TO_FM6[near];
-    for (k = P_FM1_ATK; k <= P_FM4_LEVEL; k++)
-        p[k] = (k - P_FM1_ATK) % 5u == 2u || (k - P_FM1_ATK) % 5u == 4u ? 127 : 0;
+    fm4_op_defaults(p);
     return FM4_TO_FM6[near];
 }
 
@@ -374,6 +367,5 @@ static void fm4_preset_values(int16_t *p, uint32_t k)
     p[P_VOICE] = pr->mono ? V_LEGATO : V_POLY;
     for (i = 0; i < 4u; i++)
         p[P_DIST + i] = (int16_t)(pr->fx[i] ? pr->fx[i] - 1 : FX_DEF[i]);
-    for (i = P_FM1_ATK; i <= P_FM4_LEVEL; i++)
-        p[i] = (i - P_FM1_ATK) % 5u == 2u || (i - P_FM1_ATK) % 5u == 4u ? 127 : 0;
+    fm4_op_defaults(p);
 }

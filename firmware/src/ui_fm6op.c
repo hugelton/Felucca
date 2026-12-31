@@ -17,6 +17,8 @@
  * another algorithm: the chart and which operators are carriers follow ALG). Included by ui_graph.c (after icons.c: the
  * cards' icons); the cards: ui_draw.c, the knobs: ui_input.c edit_param. */
 static int32_t accel(uint32_t role, int32_t s, int32_t range);   /* (ui_input.c) */
+static void fop_write(uint32_t b, uint32_t v) __attribute__((noinline));
+static void fop_knob(uint32_t slot, int32_t steps) __attribute__((noinline));
 static uint8_t fop_op;                               /* the operator shown: 0..5 = OP 1..6 (the patch holds OP 6 first) */
 static uint8_t fop_stg;                              /* OP ENV: the stage KNOB 3 / 4 edit, 0..3 */
 
@@ -116,7 +118,7 @@ static void fop_freq(const uint8_t *op, char *s)
         fmt_int(s, (int32_t)(m / 1000u));
     else
         fop_dec(s, m / 1000000u, m % 1000000u / 10000u, 2u);
-    str_cpy(s + str_len(s), m < 1000000u ? " HZ" : " KHZ", 5);
+    str_cat(s, m < 1000000u ? " HZ" : " KHZ", 12);
 }
 
 /* card slot of an operator page: its label, value (12), unit, gauge (0..1000, -1 none), icon; 0 = shown DIM (a level

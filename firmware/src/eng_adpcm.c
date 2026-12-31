@@ -41,7 +41,8 @@ typedef struct {                        /* a voice of the engine: the DSP's, and
 #define ADP_TICKS 24u                   /* DSP samples in a block of CTL, at most (32 x 0.7256 = 23.2) */
 typedef struct {                        /* a part's DSP: what its voices share */
     int32_t noise;                      /* the noise shift register */
-    int16_t rc[32];                     /* the rate counter, as one countdown per rate: 0 = it fires */
+    uint16_t ctr;                       /* rate counter mod 2048 (O(1) De Bruijn) */
+    uint8_t c3, c5;                     /* (counter + 1040) % 3, (counter + 536) % 5 */
     uint32_t ph, ph0;                   /* the 32 kHz clock against the output's, Q16; .. as the block began */
     uint32_t fire[ADP_TICKS];           /* this block's DSP samples: the rates that fire (bit r), */
     int16_t nz[ADP_TICKS];              /* .. the noise; the voices read them in step */
@@ -62,7 +63,10 @@ typedef struct {                        /* a part's state, in its engine memory 
 } adp_part_t;
 ENG_MEM_FITS("ADPCM", sizeof(adp_part_t));
 static uint32_t adp_eclips;             /* DSP samples the echo's input clipped (16 bits, as the original): tests */
-static adp_part_t *adp_part(const track_t *t) { return (adp_part_t *)ENG_MEM((uint32_t)(t - trk) % NPART); }
+static adp_part_t *adp_part(const track_t *t)
+{
+    return (adp_part_t *)ENG_MEM(trk_contains(t) ? trk_idx(t) : 0u);
+}
 
 
 /* ---------------------------------------------------- the engine --- */
@@ -78,14 +82,15 @@ static const char *const N_ADP_EDL[] = {"0", "16", "32", "48", "64", "80", "96",
                                          "192"};
 _Static_assert(NELEM(N_ADP_EDL) == ADP_EDL_MAX + 1u, "a DELAY name per EDL");
 
-static adp_voice_t *adp_vo(const track_t *t, const voice_t *v) { return &adp_part(t)->v[(uint32_t)(v - t->v) % NVOICE]; }
+static adp_voice_t *adp_vo(const track_t *t, const voice_t *v) { return &adp_part(t)->v[voice_idx(t, v)]; }
 
 /* ATK DEC SUS (0..127) -> ADSR's AR (15 = at once), DR, SL; SR (P_E2) as it is */
 static void adp_adsr(const track_t *t, adp_voice_t *sv)
 {
     const int16_t *p = t->p;
-    uint32_t ar = 15u - ((uint32_t)p[P_ATK] * 15u + 63u) / 127u, dr = 7u - ((uint32_t)p[P_DEC] * 7u + 63u) / 127u;
-    uint32_t sl = ((uint32_t)p[P_SUS] * 7u + 63u) / 127u;
+    uint32_t ar = 15u - ((((uint32_t)p[P_ATK] * 15u + 63u) * 33027u) >> 22);
+    uint32_t dr = 7u - ((((uint32_t)p[P_DEC] * 7u + 63u) * 33027u) >> 22);
+    uint32_t sl = (((uint32_t)p[P_SUS] * 7u + 63u) * 33027u) >> 22;
     sv->c.adsr0 = (uint8_t)(0x80u | dr << 4 | ar);
     sv->c.adsr1 = (uint8_t)(sl << 5 | ((uint32_t)p[P_E2] & 31u));
 }
@@ -112,29 +117,59 @@ static void adp_note_on(track_t *t, voice_t *v)        /* KON */
     sv->down = 1;
 }
 
-/* the part's DSP samples of this block (SPC_DSP misc_30, once for all its voices): the rate counter
- * (one countdown per rate, from SPC_DSP's reset value 0), the rates firing, the noise at NOISE's rate */
+/* O(1) De Bruijn trailing-zero count for nonzero v and the 3 rate families (2^k, 3*2^k, 5*2^k) */
+static inline uint32_t adp_ctz(uint32_t v)
+{
+    static const uint8_t DB[32] = {
+        0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8,
+        31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9
+    };
+    return DB[((v & (0u - v)) * 0x077CB531u) >> 27];
+}
+static const uint32_t ADP_FAM1[12] = {
+    0x80000000u, 0xC0000000u, 0xD0000000u, 0xD2000000u, 0xD2400000u, 0xD2480000u,
+    0xD2490000u, 0xD2492000u, 0xD2492400u, 0xD2492480u, 0xD2492490u, 0xD2492492u,
+};
+static const uint32_t ADP_FAM3[10] = {
+    0x20000000u, 0x24000000u, 0x24800000u, 0x24900000u, 0x24920000u,
+    0x24924000u, 0x24924800u, 0x24924900u, 0x24924920u, 0x24924924u,
+};
+static const uint32_t ADP_FAM5[9] = {
+    0x08000000u, 0x09000000u, 0x09200000u, 0x09240000u, 0x09248000u,
+    0x09249000u, 0x09249200u, 0x09249240u, 0x09249248u,
+};
+
+/* the part's DSP samples of this block (SPC_DSP misc_30, once for all its voices): O(1) rate counter
+ * (ctr mod 2048, c3 mod 3, c5 mod 5 from SPC_DSP's reset value 0), the rates firing, the noise at NOISE's rate */
 static void adp_block(track_t *t)
 {
     adp_dsp_t *d = &adp_part(t)->d;
-    uint32_t i, r, k = 0, nrate = (uint32_t)t->p[P_E3] & 31u;
+    uint32_t i, k = 0, nrate = (uint32_t)t->p[P_E3] & 31u, ctr, c3, c5;
     if (!d->init) {
-        for (r = 0; r < 32u; r++)
-            d->rc[r] = (int16_t)adp_ctr(0, r);
+        d->ctr = 0;
+        d->c3 = 2;
+        d->c5 = 1;
         d->noise = 0x4000;
         d->init = 1;
     }
     for (i = 0; i < ADP_TICKS; i++)
         d->ein[i] = 0;
     d->ph0 = d->ph;
+    ctr = d->ctr;
+    c3 = d->c3;
+    c5 = d->c5;
     for (i = 0; i < CTL; i++)
         if ((d->ph += ADP_RATE_Q16) >= ADP_ONE) {
-            uint32_t m = 0;
+            uint32_t m;
             d->ph -= ADP_ONE;
-            for (r = 1; r < 32u; r++) {                  /* (rate 0 never fires) */
-                d->rc[r] = (int16_t)(d->rc[r] ? d->rc[r] - 1 : ADP_CTR_RATE[r] - 1);
-                m |= (uint32_t)!d->rc[r] << r;
-            }
+            ctr = (ctr - 1u) & 2047u;
+            c3 = c3 ? c3 - 1u : 2u;
+            c5 = c5 ? c5 - 1u : 4u;
+            m = ADP_FAM1[adp_ctz(ctr | 2048u)];
+            if (!c3)
+                m |= ADP_FAM3[adp_ctz(((ctr + 1040u) & 511u) | 512u)];
+            if (!c5)
+                m |= ADP_FAM5[adp_ctz(((ctr + 536u) & 255u) | 256u)];
             if (m >> nrate & 1u)
                 adp_noise_step(&d->noise);
             if (k < ADP_TICKS) {
@@ -142,6 +177,9 @@ static void adp_block(track_t *t)
                 d->nz[k++] = (int16_t)d->noise;
             }
         }
+    d->ctr = (uint16_t)ctr;
+    d->c3 = (uint8_t)c3;
+    d->c5 = (uint8_t)c5;
 }
 
 /* the voice has gone silent for good: its envelope at 0 after the key-on, not rising (voice.c, done) */
@@ -206,23 +244,27 @@ static void adp_echo_clear(adp_part_t *a)
  * 8 (and below 1024) they are flat, a window that a real tail leaves within a line (16 ms) even at 50 Hz */
 static void adp_echo_flat(adp_dsp_t *d)
 {
-    int32_t x[2] = {d->ec.in, d->ec.wr}, k, moved = 0;
-    if (x[0] || x[1])
+    int32_t x0 = d->ec.in, x1 = d->ec.wr, moved = 0;
+    if (x0 || x1)
         d->edirty = 1;
-    for (k = 0; k < 2; k++) {
-        if (!d->quiet) {
-            d->qlo[k] = d->qhi[k] = (int16_t)x[k];
-            continue;
-        }
-        if (x[k] < d->qlo[k])
-            d->qlo[k] = (int16_t)x[k];
-        if (x[k] > d->qhi[k])
-            d->qhi[k] = (int16_t)x[k];
-        moved |= d->qhi[k] - d->qlo[k] > 8 || x[k] >= 1024 || x[k] <= -1024;
+    if (!d->quiet) {
+        d->qlo[0] = d->qhi[0] = (int16_t)x0;
+        d->qlo[1] = d->qhi[1] = (int16_t)x1;
+    } else {
+        if (x0 < d->qlo[0])
+            d->qlo[0] = (int16_t)x0;
+        if (x0 > d->qhi[0])
+            d->qhi[0] = (int16_t)x0;
+        if (x1 < d->qlo[1])
+            d->qlo[1] = (int16_t)x1;
+        if (x1 > d->qhi[1])
+            d->qhi[1] = (int16_t)x1;
+        moved = d->qhi[0] - d->qlo[0] > 8 || x0 >= 1024 || x0 <= -1024 ||
+                d->qhi[1] - d->qlo[1] > 8 || x1 >= 1024 || x1 <= -1024;
     }
     if (moved) {                                        /* a new window from here */
-        d->qlo[0] = d->qhi[0] = (int16_t)x[0];
-        d->qlo[1] = d->qhi[1] = (int16_t)x[1];
+        d->qlo[0] = d->qhi[0] = (int16_t)x0;
+        d->qlo[1] = d->qhi[1] = (int16_t)x1;
         d->quiet = 1;
     } else if (d->quiet < 0xFFFFu) {
         d->quiet++;

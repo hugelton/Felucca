@@ -19,11 +19,12 @@
 /* the loader may write the app area and erase update records; never the head, nor Felucca's store
  * [0x97000, 0xE0000) (user data, never a record: ldr_core.c) */
 #define FL_RANGE_OK(off, n) (FL_IN(off, n, 0x4000u, 0x97000u) || FL_IN(off, n, 0xE0000u, 0xFC000u))
+#define RAMFN __attribute__((noinline))
 #include "fm1_flash.h"
 #include "../bsp/chip/libc.c"
 #include "../bsp/chip/usb.c"
 
-static uint32_t ldr_ms(void)   /* monotonic ms; survives the TIMER4 wrap (178.9 s) */
+static __attribute__((noinline)) uint32_t ldr_ms(void)   /* monotonic ms; survives the TIMER4 wrap (178.9 s) */
 {
     static uint32_t last, acc, ms;
     uint32_t now = fm1_ticks();
@@ -68,7 +69,7 @@ static int ldr_prog(uint32_t off, const void *p, uint32_t n)
     uint32_t took;
     return fl_prog_ram(off, p, n, &took);
 }
-static void ldr_record_clear(void)
+static __attribute__((noinline)) void ldr_record_clear(void)
 {
     fm1_updata_parm_clear();                        /* CRC 0: the SPL ignores it on a warm reset */
 }
